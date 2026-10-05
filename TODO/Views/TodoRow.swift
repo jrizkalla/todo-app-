@@ -68,6 +68,15 @@ struct TodoRow : View {
     /// True when this row's title holds the keyboard.
     private var isTitleFocused: Bool { focusedTodoID == todo.uuid }
 
+    /// Take the caret out of whichever of this row's fields holds it.
+    /// Returns whether one did, so an Escape with nothing to drop passes on.
+    private func dropCaret() -> Bool {
+        guard isTitleFocused || isDescriptionFocused else { return false }
+        if isTitleFocused { focusedTodoID = nil }
+        isDescriptionFocused = false
+        return true
+    }
+
     var body: some View {
         #if DEBUG && DEBUG_UI
         Self._printChanges()
@@ -152,6 +161,15 @@ struct TodoRow : View {
                         .clipped()
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                #if os(macOS)
+                // Escape lets go of the caret, as it does in any Mac editor.
+                // Around both fields so it answers from the notes as well as
+                // the title. The row stays expanded; a second Escape, which the
+                // list pane answers, collapses it. Both hooks, because AppKit
+                // may deliver Escape as a key press or as `cancelOperation:`.
+                .onKeyPress(.escape) { dropCaret() ? .handled : .ignored }
+                .onExitCommand { _ = dropCaret() }
+                #endif
                 // Deliberately no `contentShape` here. The two fields inside
                 // take their own taps, so a hit area over the whole column only
                 // makes the *gaps* between them greedy — and those gaps are most

@@ -451,6 +451,15 @@ private struct DestinationTodoList: View {
             // defers rather than competing for them.
             .onKeyPress(.upArrow) { moveCursor(.up) }
             .onKeyPress(.downArrow) { moveCursor(.down) }
+            // Escape leaves multi-select, the same key that closes every other
+            // transient thing in the app, and otherwise puts down the row the
+            // cursor is on. See `handleEscape`.
+            .onKeyPress(.escape) { handleEscape() ? .handled : .ignored }
+            #if os(macOS)
+            // AppKit can route Escape as `cancelOperation:` instead of a key
+            // press; this catches it there. Whichever fires first consumes it.
+            .onExitCommand { _ = handleEscape() }
+            #endif
             // Return opens whatever the cursor is on, matching a double-click.
             .onKeyPress(.return) {
                 guard focusedTodoID == nil, let todo = cursorTodo else { return .ignored }
@@ -634,14 +643,6 @@ private struct DestinationTodoList: View {
             // A list left with a selection still up — switching tabs, or the pane
             // being torn down — must not leave the button hidden behind it.
             .onDisappear { MultiSelectPresence.shared.setActive(false) }
-            // Escape leaves the mode, the same key that closes every other
-            // transient thing in the app. Only claimed while there is a selection
-            // to drop, so it still reaches whatever else wants it otherwise.
-            .onKeyPress(.escape) {
-                guard multiSelection.isActive else { return .ignored }
-                endMultiSelect()
-                return .handled
-            }
             #if os(iOS)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -1171,6 +1172,21 @@ private struct DestinationTodoList: View {
         // listening for, and the arrows do nothing until something else
         // happens to focus the list.
         isListFocused = true
+    }
+
+    /// Escape from the list pane: leave multi-select, or let go of the row.
+    ///
+    /// The row's own fields answer Escape first and only drop the caret, so
+    /// from a title it is one press to stop typing and a second to collapse
+    /// the row. Returns whether there was anything to drop.
+    private func handleEscape() -> Bool {
+        if multiSelection.isActive {
+            endMultiSelect()
+            return true
+        }
+        guard cursor.selection != nil || focusedTodoID != nil else { return false }
+        clearSelection()
+        return true
     }
 
     /// Put the selection down, after a tap that landed outside every row.
