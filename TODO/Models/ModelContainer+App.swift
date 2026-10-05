@@ -23,6 +23,7 @@ enum AppSchema {
         Reminder.self,
         SavedAISummary.self,
         AppMemory.self,
+        ListViewOptions.self,
     ]
 
     static var schema: Schema { Schema(models) }

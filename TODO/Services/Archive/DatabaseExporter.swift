@@ -30,6 +30,7 @@ struct DatabaseExporter {
         let reminders = (try? context.fetch(FetchDescriptor<Reminder>())) ?? []
         let summaries = (try? context.fetch(FetchDescriptor<SavedAISummary>())) ?? []
         let memories = (try? context.fetch(FetchDescriptor<AppMemory>())) ?? []
+        let listOptions = (try? context.fetch(FetchDescriptor<ListViewOptions>())) ?? []
 
         var entries: [Zip.Entry] = [
             Zip.Entry(
@@ -40,7 +41,8 @@ struct DatabaseExporter {
                     todos: todos.count,
                     reminders: reminders.count,
                     summaries: summaries.count,
-                    memories: memories.count
+                    memories: memories.count,
+                    listOptions: listOptions.count
                 ).utf8)
             )
         ]
@@ -59,6 +61,9 @@ struct DatabaseExporter {
         }
         for memory in memories {
             entries.append(entry(kind: .memory, uuid: memory.uuid, body: yaml(for: memory)))
+        }
+        for options in listOptions {
+            entries.append(entry(kind: .listOptions, uuid: options.uuid, body: yaml(for: options)))
         }
 
         AppLog.data.info("Exporting \(entries.count - 1, privacy: .public) records")
@@ -90,7 +95,8 @@ struct DatabaseExporter {
         todos: Int,
         reminders: Int,
         summaries: Int,
-        memories: Int
+        memories: Int,
+        listOptions: Int
     ) -> String {
         YAMLWriter.document([
             ("formatVersion", .scalar(String(ArchiveFormat.currentVersion))),
@@ -102,6 +108,7 @@ struct DatabaseExporter {
                 "reminders": .scalar(String(reminders)),
                 "summaries": .scalar(String(summaries)),
                 "memories": .scalar(String(memories)),
+                "listOptions": .scalar(String(listOptions)),
             ])),
         ])
     }
@@ -304,5 +311,16 @@ struct DatabaseExporter {
             pairs.append(("compactedAt", .scalar(YAMLDateFormats.string(from: compactedAt))))
         }
         return YAMLWriter.document(pairs)
+    }
+
+    /// One list's sort and grouping.
+    private func yaml(for options: ListViewOptions) -> String {
+        YAMLWriter.document([
+            ("uuid", .scalar(options.uuid.uuidString)),
+            ("listKey", .scalar(options.listKey)),
+            ("sort", .scalar(options.sortRaw)),
+            ("grouping", .scalar(options.groupingRaw)),
+            ("modifiedAt", .scalar(YAMLDateFormats.string(from: options.modifiedAt))),
+        ])
     }
 }

@@ -318,22 +318,37 @@ enum SchemaV4: VersionedSchema {
     }
 }
 
-/// The current shape: the assistant's `AppMemory` joins the store.
+/// The assistant's `AppMemory` joins the store.
 enum SchemaV5: VersionedSchema {
     static var versionIdentifier: Schema.Version { Schema.Version(5, 0, 0) }
 
-    /// The live models, deliberately — see `SchemaV4`.
+    /// The live classes, but not the live *list*: V6 adds an entity, so the
+    /// entity set alone tells the two versions apart — the same way V4 and V5
+    /// differ. No class here has changed shape since V5, so none needs a
+    /// frozen copy.
     static var models: [any PersistentModel.Type] {
         [Todo.self, Space.self, Reminder.self, SavedAISummary.self, AppMemory.self]
     }
 }
 
+/// The current shape: per-list sort and grouping, `ListViewOptions`.
+enum SchemaV6: VersionedSchema {
+    static var versionIdentifier: Schema.Version { Schema.Version(6, 0, 0) }
+
+    /// The live models, deliberately — see `SchemaV4`.
+    static var models: [any PersistentModel.Type] {
+        [Todo.self, Space.self, Reminder.self, SavedAISummary.self, AppMemory.self,
+         ListViewOptions.self]
+    }
+}
+
 enum AppMigrationPlan: SchemaMigrationPlan {
     static var schemas: [any VersionedSchema.Type] {
-        [SchemaV1.self, SchemaV2.self, SchemaV3.self, SchemaV4.self, SchemaV5.self]
+        [SchemaV1.self, SchemaV2.self, SchemaV3.self, SchemaV4.self, SchemaV5.self,
+         SchemaV6.self]
     }
 
-    static var stages: [MigrationStage] { [v1ToV2, v2ToV3, v3ToV4, v4ToV5] }
+    static var stages: [MigrationStage] { [v1ToV2, v2ToV3, v3ToV4, v4ToV5, v5ToV6] }
 
     /// Adding the prompt fingerprint to `SavedAISummary`.
     ///
@@ -402,5 +417,15 @@ enum AppMigrationPlan: SchemaMigrationPlan {
     static let v4ToV5 = MigrationStage.lightweight(
         fromVersion: SchemaV4.self,
         toVersion: SchemaV5.self
+    )
+
+    /// Adding `ListViewOptions`.
+    ///
+    /// Lightweight for the reason V4→V5 is: a new table, with no existing rows
+    /// to backfill. A list with no row reads as the defaults — manual order,
+    /// no grouping — which is how every list looked before the feature.
+    static let v5ToV6 = MigrationStage.lightweight(
+        fromVersion: SchemaV5.self,
+        toVersion: SchemaV6.self
     )
 }

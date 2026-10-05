@@ -151,6 +151,11 @@ private struct DestinationTodoList: View {
     @Query(TodoQueries.allSpacesDescriptor())
     private var spaces: [Space]
 
+    /// This list's sort and grouping, newest first — see `ListViewOptions` for
+    /// why there can be more than one row. A `@Query` so a change synced from
+    /// another device rearranges the list without a relaunch.
+    @Query private var viewOptionRows: [ListViewOptions]
+
     @Binding var selectedTodo: Todo?
 
     /// The window this list is in; see `TodoListView.windowID`.
@@ -208,6 +213,7 @@ private struct DestinationTodoList: View {
                 includeOverdue: includeOverdue
             )
         )
+        _viewOptionRows = Query(ListViewOptionsStore.descriptor(forKey: destination.optionsKey))
     }
 
     /// Set while waiting on the user's answer to the cascade prompt.
@@ -320,9 +326,10 @@ private struct DestinationTodoList: View {
         // `nestedSubtasks` pass per row into every single body evaluation.
         // During a scroll, where SwiftUI evaluates the body continuously, that
         // is what made the pane hang.
-        let rows = visibleTodos
+        let sections = visibleSections
+        let rows = sections.flatMap(\.todos)
         let order = rowOrder(of: rows)
-        return droppableList(rows)
+        return droppableList(sections, rows: rows)
             .modifiedBy(creationHandling)
             .modifiedBy(lifecycle)
             .modifiedBy { keyboardHandling($0, order: order) }
@@ -670,8 +677,8 @@ private struct DestinationTodoList: View {
     /// Attached to the whole pane rather than to the rows: dropping *between*
     /// two rows is the same intent as dropping on the list, and a target that
     /// only covered the rows would leave the empty space below them dead.
-    private func droppableList(_ rows: [Todo]) -> some View {
-        searchableList(rows)
+    private func droppableList(_ sections: [ListSection], rows: [Todo]) -> some View {
+        searchableList(sections, rows: rows)
             // No drop indicator line, and so no hover tracking to feed one.
             //
             // Drawing it needed a second `DropDelegate` layered over this
@@ -699,8 +706,8 @@ private struct DestinationTodoList: View {
     /// field off the stack leaves the revealed search bar unable to take focus.
     /// Bound to the scroll view directly it behaves normally, and the
     /// pull-down gesture has the right scroll view to attach to.
-    private func searchableList(_ rows: [Todo]) -> some View {
-        listContent(rows)
+    private func searchableList(_ sections: [ListSection], rows: [Todo]) -> some View {
+        listContent(sections, rows: rows)
             // Hidden by default and revealed by pulling the list down, so the
             // field costs nothing until it is wanted.
             .pullDownSearchable(
@@ -710,8 +717,8 @@ private struct DestinationTodoList: View {
             )
     }
 
-    private func listContent(_ visibleTodos: [Todo]) -> some View {
-        rows(visibleTodos)
+    private func listContent(_ sections: [ListSection], rows: [Todo]) -> some View {
+        self.rows(sections, visibleTodos: rows)
     }
 
     #if os(macOS)
@@ -721,7 +728,7 @@ private struct DestinationTodoList: View {
     #endif
     
     @ViewBuilder
-    private func rows(_ visibleTodos: [Todo]) -> some View {
+    private func rows(_ sections: [ListSection], visibleTodos: [Todo]) -> some View {
         if visibleTodos.isEmpty && isSearching {
             SearchEmptyState(query: searchText, scopeDescription: searchScopeDescription)
         } else if visibleTodos.isEmpty && !showsPendingReminders {
@@ -765,114 +772,20 @@ private struct DestinationTodoList: View {
                     }
                 }
 
-                ForEach(visibleTodos) { todo in
-                    VStack(spacing: 0) {
-                        TodoRow(
-                            todo: todo,
-                            showsSpace: showsSpaceBadge,
-                            // The cursor is the expanded row. Deliberately not
-                            // `selectedTodo`: that binding *presents the
-                            // editor* — it pushes the detail page on iOS and
-                            // opens the popover on macOS — so expanding a row
-                            // through it skipped the first stage of the tap
-                            // and opened the detail on a single tap.
-                            isSelected: cursor.selection == todo.uuid,
-                            isMultiSelected: multiSelection.contains(todo.uuid),
-                            onToggle: { _ in handleToggle(todo) },
-                            onSelectState: { handleSetState(todo, to: $0) },
-                            onTitleChange: { handleTitleChange($0, for: todo) },
-                            onNotesChange: { _ in store.save() },
-                            menu: { AnyView(rowMenu(for: todo)) },
-                            onSubmitTitle: { createTodoAfterSubmit(from: todo) },
-                            onShowDetail: { _ in showDetail(for: todo) },
-                            onEditRecurrence: { openRecurrence(for: $0) },
-                            focusedTodoID: $focusedTodoID
-                        )
-                        // The tap that expands a row is attached here rather
-                        // than inside the row, which captures no taps of its
-                        // own: only the list knows that expanding is also a
-                        // cursor move, and only it can leave the already
-                        // expanded row alone so a second tap reaches the title
-                        // field instead of being swallowed.
-                        .contentShape(Rectangle())
-                        .todoSelectionGesture(
-                            isSelecting: multiSelection.isActive,
-                            onPlainTap: { handleRowTap(todo) },
-                            onToggle: { toggleSelection(of: todo) },
-                            onExtend: { extendSelection(to: todo) }
-                        )
-                        // A row in any list can be dragged to any other list,
-                        // to a space or project in the sidebar, or onto the
-                        // calendar. Suppressed while the row's title has the
-                        // caret, where a press belongs to the text field —
-                        // see `TodoDraggableModifier`.
-                        .todoDraggable(todo, isEnabled: focusedTodoID != todo.uuid)
-                        // On macOS the editor opens as a popover pointing at
-                        // this row; on iOS this is a no-op and the detail page
-                        // is pushed instead.
-                        .todoDetailPopover(for: todo, selection: $selectedTodo)
-
-                        // Subtasks nest under their parent rather than
-                        // appearing as separate top-level rows — except in the
-                        // Logbook, which lists finished work flat, so nesting
-                        // would show a completed subtask twice.
-                        ForEach(nestedSubtasks(of: todo)) { subtask in
-                            TodoRow(
-                                todo: subtask,
-                                showsSpace: false,
-                                isSelected: cursor.selection == subtask.uuid,
-                                isMultiSelected: multiSelection.contains(subtask.uuid),
-                                onToggle: { _ in handleToggle(subtask) },
-                                onSelectState: { handleSetState(subtask, to: $0) },
-                                onTitleChange: { _ in },
-                                onNotesChange: { _ in },
-//                                onTitleChange: { print("title change"); handleTitleChange($0, for: subtask) },
-//                                onNotesChange: { print("notes change"); handleNotesChange(for: $0) },
-                                menu: { AnyView(rowMenu(for: subtask)) },
-                                // Return inside a project adds another subtask
-                                // to the same parent.
-                                onSubmitTitle: { addSubtaskAfterSubmit(to: todo) },
-                                onShowDetail: { _ in showDetail(for: subtask) },
-                                onEditRecurrence: { openRecurrence(for: $0) },
-                                focusedTodoID: $focusedTodoID
+                ForEach(sections) { section in
+                    if let title = section.title {
+                        Section {
+                            ForEach(section.todos) { todo in todoRow(todo) }
+                        } header: {
+                            ListSectionHeader(
+                                title: title,
+                                symbolName: section.symbolName,
+                                colorHex: section.colorHex,
+                                count: section.todos.count
                             )
-                            .padding(.leading, 28)
-                            .contentShape(Rectangle())
-                            .todoSelectionGesture(
-                                isSelecting: multiSelection.isActive,
-                                onPlainTap: { handleRowTap(subtask) },
-                                onToggle: { toggleSelection(of: subtask) },
-                                onExtend: { extendSelection(to: subtask) }
-                            )
-                            // Dragging a subtask out is how it leaves its
-                            // parent — the drop destinations already detach it,
-                            // so this is the gesture for promoting work out of
-                            // a project as well as for scheduling it.
-                            .todoDraggable(subtask, isEnabled: focusedTodoID != subtask.uuid)
-                            .todoDetailPopover(for: subtask, selection: $selectedTodo)
                         }
-                    }
-                    .listRowInsets(
-                        rowInsets
-                    )
-                    .listRowSeparator(.hidden)
-                    .swipeActions(edge: .trailing) {
-                        Button(role: .destructive) {
-                            requestDelete(todo)
-                        } label: {
-                            Label("Delete", systemImage: "trash")
-                        }
-                    }
-                    // Leading swipe schedules, which is the most common edit
-                    // after creating something.
-                    .swipeActions(edge: .leading) {
-                        Button {
-                            focusedTodoID = nil
-                            schedulingTodo = todo
-                        } label: {
-                            Label("When", systemImage: "calendar")
-                        }
-                        .tint(.blue)
+                    } else {
+                        ForEach(section.todos) { todo in todoRow(todo) }
                     }
                 }
                 // No `onMove`. It is SwiftUI's own reordering gesture, and on
@@ -911,6 +824,119 @@ private struct DestinationTodoList: View {
             // The coordinate space these are measured against is declared in
             // `droppableList`, alongside the drop target that reports the
             // pointer, so both sides share an origin.
+        }
+    }
+
+    /// One top-level row, with its nested subtasks and swipe actions.
+    @ViewBuilder
+    private func todoRow(_ todo: Todo) -> some View {
+        VStack(spacing: 0) {
+            TodoRow(
+                todo: todo,
+                showsSpace: showsSpaceBadge,
+                // The cursor is the expanded row. Deliberately not
+                // `selectedTodo`: that binding *presents the
+                // editor* — it pushes the detail page on iOS and
+                // opens the popover on macOS — so expanding a row
+                // through it skipped the first stage of the tap
+                // and opened the detail on a single tap.
+                isSelected: cursor.selection == todo.uuid,
+                isMultiSelected: multiSelection.contains(todo.uuid),
+                onToggle: { _ in handleToggle(todo) },
+                onSelectState: { handleSetState(todo, to: $0) },
+                onTitleChange: { handleTitleChange($0, for: todo) },
+                onNotesChange: { _ in store.save() },
+                menu: { AnyView(rowMenu(for: todo)) },
+                onSubmitTitle: { createTodoAfterSubmit(from: todo) },
+                onShowDetail: { _ in showDetail(for: todo) },
+                onEditRecurrence: { openRecurrence(for: $0) },
+                focusedTodoID: $focusedTodoID
+            )
+            // The tap that expands a row is attached here rather
+            // than inside the row, which captures no taps of its
+            // own: only the list knows that expanding is also a
+            // cursor move, and only it can leave the already
+            // expanded row alone so a second tap reaches the title
+            // field instead of being swallowed.
+            .contentShape(Rectangle())
+            .todoSelectionGesture(
+                isSelecting: multiSelection.isActive,
+                onPlainTap: { handleRowTap(todo) },
+                onToggle: { toggleSelection(of: todo) },
+                onExtend: { extendSelection(to: todo) }
+            )
+            // A row in any list can be dragged to any other list,
+            // to a space or project in the sidebar, or onto the
+            // calendar. Suppressed while the row's title has the
+            // caret, where a press belongs to the text field —
+            // see `TodoDraggableModifier`.
+            .todoDraggable(todo, isEnabled: focusedTodoID != todo.uuid)
+            // On macOS the editor opens as a popover pointing at
+            // this row; on iOS this is a no-op and the detail page
+            // is pushed instead.
+            .todoDetailPopover(for: todo, selection: $selectedTodo)
+
+            // Subtasks nest under their parent rather than
+            // appearing as separate top-level rows — except in the
+            // Logbook, which lists finished work flat, so nesting
+            // would show a completed subtask twice.
+            ForEach(nestedSubtasks(of: todo)) { subtask in
+                TodoRow(
+                    todo: subtask,
+                    showsSpace: false,
+                    isSelected: cursor.selection == subtask.uuid,
+                    isMultiSelected: multiSelection.contains(subtask.uuid),
+                    onToggle: { _ in handleToggle(subtask) },
+                    onSelectState: { handleSetState(subtask, to: $0) },
+                    onTitleChange: { _ in },
+                    onNotesChange: { _ in },
+        //                                onTitleChange: { print("title change"); handleTitleChange($0, for: subtask) },
+        //                                onNotesChange: { print("notes change"); handleNotesChange(for: $0) },
+                    menu: { AnyView(rowMenu(for: subtask)) },
+                    // Return inside a project adds another subtask
+                    // to the same parent.
+                    onSubmitTitle: { addSubtaskAfterSubmit(to: todo) },
+                    onShowDetail: { _ in showDetail(for: subtask) },
+                    onEditRecurrence: { openRecurrence(for: $0) },
+                    focusedTodoID: $focusedTodoID
+                )
+                .padding(.leading, 28)
+                .contentShape(Rectangle())
+                .todoSelectionGesture(
+                    isSelecting: multiSelection.isActive,
+                    onPlainTap: { handleRowTap(subtask) },
+                    onToggle: { toggleSelection(of: subtask) },
+                    onExtend: { extendSelection(to: subtask) }
+                )
+                // Dragging a subtask out is how it leaves its
+                // parent — the drop destinations already detach it,
+                // so this is the gesture for promoting work out of
+                // a project as well as for scheduling it.
+                .todoDraggable(subtask, isEnabled: focusedTodoID != subtask.uuid)
+                .todoDetailPopover(for: subtask, selection: $selectedTodo)
+            }
+        }
+        .listRowInsets(
+            rowInsets
+        )
+        .listRowSeparator(.hidden)
+        .swipeActions(edge: .trailing) {
+            Button(role: .destructive) {
+                requestDelete(todo)
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+        }
+        // Leading swipe schedules, which is the most common edit
+        // after creating something.
+        .swipeActions(edge: .leading) {
+            Button {
+                focusedTodoID = nil
+                schedulingTodo = todo
+            } label: {
+                Label("When", systemImage: "calendar")
+            }
+            .tint(.blue)
         }
     }
 
@@ -969,6 +995,48 @@ private struct DestinationTodoList: View {
                     ? "Hide work dated before today"
                     : "Show work dated before today"
                 )
+            }
+        }
+        if offersArrangement {
+            ToolbarItem(placement: .secondaryAction) {
+                Menu {
+                    Picker("Sort By", selection: Binding(
+                        get: { listSort },
+                        set: { newValue in
+                            withAnimation(Theme.Animation.listChange) {
+                                optionsStore.setSort(newValue, for: destination)
+                            }
+                        }
+                    )) {
+                        ForEach(ListSort.allCases, id: \.self) { option in
+                            Label(option.label, systemImage: option.symbolName).tag(option)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                } label: {
+                    Label("Sort By", systemImage: "arrow.up.arrow.down")
+                }
+                .help("Choose how this list is sorted")
+            }
+            ToolbarItem(placement: .secondaryAction) {
+                Menu {
+                    Picker("Group By", selection: Binding(
+                        get: { listGrouping },
+                        set: { newValue in
+                            withAnimation(Theme.Animation.listChange) {
+                                optionsStore.setGrouping(newValue, for: destination)
+                            }
+                        }
+                    )) {
+                        ForEach(availableGroupings, id: \.self) { option in
+                            Label(option.label, systemImage: option.symbolName).tag(option)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                } label: {
+                    Label("Group By", systemImage: "rectangle.3.group")
+                }
+                .help("Choose how this list is grouped")
             }
         }
         // A project's own title, dates and place are edited on its detail
@@ -1763,7 +1831,57 @@ private struct DestinationTodoList: View {
         TodoSearch.isActive(searchText)
     }
 
+    /// The rows to draw, arranged into sections by this list's options.
+    ///
+    /// Search results and the Logbook keep the order they arrive in: search
+    /// ranks by match, and the Logbook is a history read newest first.
+    private var visibleSections: [ListSection] {
+        let rows = composedTodos
+        guard offersArrangement, !isSearching else {
+            return rows.isEmpty ? [] : [ListSection(id: "all", title: nil, todos: rows)]
+        }
+        return ListArrangement.sections(
+            rows,
+            sort: listSort,
+            grouping: listGrouping,
+            calendar: settings.calendar
+        )
+    }
+
+    /// The rows in the order they are drawn, sections flattened.
     private var visibleTodos: [Todo] {
+        visibleSections.flatMap(\.todos)
+    }
+
+    /// Whether this list offers Sort By and Group By. Not the Logbook, where
+    /// every row is finished and the order is the history itself.
+    private var offersArrangement: Bool {
+        destination != .logbook
+    }
+
+    private var listOptions: ListViewOptions? { viewOptionRows.first }
+
+    private var listSort: ListSort { listOptions?.sort ?? .manual }
+
+    /// The stored grouping, unless this list no longer offers it.
+    private var listGrouping: ListGrouping {
+        let grouping = listOptions?.grouping ?? .none
+        return availableGroupings.contains(grouping) ? grouping : .none
+    }
+
+    /// Grouping by project inside a project would put every row under one
+    /// header, so a project list offers the other groupings only.
+    private var availableGroupings: [ListGrouping] {
+        if case .project = destination {
+            return ListGrouping.allCases.filter { $0 != .place }
+        }
+        return ListGrouping.allCases
+    }
+
+    private var optionsStore: ListViewOptionsStore { ListViewOptionsStore(context: context) }
+
+    /// The destination's rows before arranging, or the search results.
+    private var composedTodos: [Todo] {
         // A search replaces the list rather than narrowing what is already
         // there: the destination decides the *pool* to search, so searching
         // inside a project finds work anywhere in it, not only the handful of
@@ -1963,6 +2081,31 @@ private struct DestinationTodoList: View {
         case .logbook: "Completed and cancelled to-dos collect here."
         default: "Tap + to add a to-do."
         }
+    }
+}
+
+/// A grouped list's section header: what the group is, and how many rows.
+private struct ListSectionHeader: View {
+    let title: String
+    let symbolName: String?
+    let colorHex: String?
+    let count: Int
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let symbolName {
+                Image(systemName: symbolName)
+                    .foregroundStyle(colorHex.map { Color(hex: $0) } ?? .secondary)
+            }
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+            Text("\(count)")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+            Spacer()
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

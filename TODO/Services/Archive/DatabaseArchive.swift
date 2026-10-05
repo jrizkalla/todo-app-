@@ -8,7 +8,9 @@ import Foundation
 /// ├── spaces/<uuid>.yaml
 /// ├── todos/<uuid>.yaml
 /// ├── reminders/<uuid>.yaml
-/// └── summaries/<uuid>.yaml
+/// ├── summaries/<uuid>.yaml
+/// ├── memory/<uuid>.yaml
+/// └── listoptions/<uuid>.yaml
 /// ```
 ///
 /// One file per record rather than one file per table, because that is what
@@ -38,6 +40,7 @@ enum ArchiveFormat {
         case reminder
         case summary
         case memory
+        case listOptions
 
         var directory: String {
             switch self {
@@ -46,6 +49,7 @@ enum ArchiveFormat {
             case .reminder: "reminders"
             case .summary: "summaries"
             case .memory: "memory"
+            case .listOptions: "listoptions"
             }
         }
 
@@ -58,6 +62,7 @@ enum ArchiveFormat {
             case .reminder: ["reminders", "reminder", "alerts"]
             case .summary: ["summaries", "summary", "aisummaries"]
             case .memory: ["memory", "memories", "appmemory"]
+            case .listOptions: ["listoptions", "listviewoptions", "viewoptions"]
             }
         }
 
@@ -96,6 +101,8 @@ struct ImportReport {
     var createdSummaries = 0
     var createdMemories = 0
     var updatedMemories = 0
+    var createdListOptions = 0
+    var updatedListOptions = 0
 
     /// Files that could not be read as a record at all.
     var skippedFiles: [String] = []
@@ -111,10 +118,12 @@ struct ImportReport {
 
     var totalCreated: Int {
         createdSpaces + createdTodos + createdReminders + createdSummaries + createdMemories
+            + createdListOptions
     }
 
     var totalUpdated: Int {
         updatedSpaces + updatedTodos + updatedReminders + updatedMemories
+            + updatedListOptions
     }
 
     var hasProblems: Bool {
@@ -150,6 +159,11 @@ struct ImportReport {
         }
         if createdMemories + updatedMemories > 0 {
             lines.append("Memory: \(createdMemories) added, \(updatedMemories) updated")
+        }
+        if createdListOptions + updatedListOptions > 0 {
+            lines.append(
+                "List views: \(createdListOptions) added, \(updatedListOptions) updated"
+            )
         }
 
         if !skippedFiles.isEmpty {

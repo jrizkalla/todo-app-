@@ -55,6 +55,7 @@
 			membershipExceptions = (
 				Models/AppMemory.swift,
 				Models/Enums.swift,
+				Models/ListViewOptions.swift,
 				"Models/ModelContainer+App.swift",
 				Models/Recurrence.swift,
 				Models/Reminder.swift,

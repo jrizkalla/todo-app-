@@ -164,6 +164,10 @@ struct DatabaseImporter {
             upsertMemory(record.value, report: &report)
         }
 
+        for record in parsed[.listOptions] ?? [] {
+            upsertListOptions(record.value, report: &report)
+        }
+
         // Placement drives which list a to-do appears in, and it is derived from
         // relationships that only exist as of pass 3 — so it is recomputed here
         // rather than trusting the bucket the archive carried.
@@ -615,6 +619,42 @@ struct DatabaseImporter {
         }
     }
 
+    /// One list's sort and grouping, matched by the list it describes.
+    ///
+    /// Keyed on `listKey` rather than the archive's uuid: a list has one set
+    /// of options whichever device wrote them, and matching by uuid would
+    /// leave an imported row beside the local one with nothing to say which
+    /// applies. An archive older than the local choice does not overwrite it.
+    private func upsertListOptions(_ value: YAMLValue, report: inout ImportReport) {
+        guard let key = value.value(forAnyKey: Key.ListOptions.listKey)?.stringValue,
+              !key.isEmpty
+        else { return }
+
+        let modifiedAt = value.value(forAnyKey: Key.ListOptions.modifiedAt)?.dateValue
+        let store = ListViewOptionsStore(context: context)
+        let existing = store.options(forKey: key)
+
+        if let existing, let modifiedAt, existing.modifiedAt > modifiedAt { return }
+
+        let sort = value.value(forAnyKey: Key.ListOptions.sort)?.stringValue
+            .flatMap(ListSort.init(rawValue:))
+        let grouping = value.value(forAnyKey: Key.ListOptions.grouping)?.stringValue
+            .flatMap(ListGrouping.init(rawValue:))
+
+        let options: ListViewOptions
+        if let existing {
+            options = existing
+            report.updatedListOptions += 1
+        } else {
+            options = ListViewOptions(listKey: key)
+            context.insert(options)
+            report.createdListOptions += 1
+        }
+        if let sort { options.sort = sort }
+        if let grouping { options.grouping = grouping }
+        options.modifiedAt = modifiedAt ?? Date()
+    }
+
     // MARK: Integrity
 
     /// Break any parent chain that loops back on itself.
@@ -669,6 +709,9 @@ struct DatabaseImporter {
             }
             for memory in (try? context.fetch(FetchDescriptor<AppMemory>())) ?? [] {
                 context.delete(memory)
+            }
+            for options in (try? context.fetch(FetchDescriptor<ListViewOptions>())) ?? [] {
+                context.delete(options)
             }
             try context.save()
         } catch {
@@ -839,6 +882,15 @@ struct DatabaseImporter {
 
             static let all = [uuid, text, updatedAt, compactedAt, compactedLineCount]
         }
+
+        enum ListOptions {
+            static let listKey = ["listKey", "list", "key"]
+            static let sort = ["sort", "sortOrder"]
+            static let grouping = ["grouping", "group", "groupBy"]
+            static let modifiedAt = ["modifiedAt", "modified", "updatedAt"]
+
+            static let all = [uuid, listKey, sort, grouping, modifiedAt]
+        }
     }
 
     /// Spellings that raise no "unrecognized field" warning, derived from the
@@ -853,6 +905,7 @@ struct DatabaseImporter {
             .reminder: normalize(Key.Reminder.all),
             .summary: normalize(Key.Summary.all),
             .memory: normalize(Key.Memory.all),
+            .listOptions: normalize(Key.ListOptions.all),
         ]
     }()
 
