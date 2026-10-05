@@ -41,6 +41,42 @@ enum ListDestination: Hashable, Codable {
         case .project: "list.bullet"
         }
     }
+
+    /// What kind of window onto time this list is, which decides what counts
+    /// as "scheduled" inside it.
+    var dateScope: ListDateScope {
+        switch self {
+        case .today, .tomorrow: .day
+        case .thisWeek, .nextWeek: .range
+        case .inbox, .anytime, .logbook, .space, .project: .undated
+        }
+    }
+}
+
+/// How a list filters by date, and so what "scheduled" can usefully mean in it.
+///
+/// Every row in a day list already has that day, so "has a date" would put
+/// all of them in one group; the question worth asking there is whether the
+/// row has a *time*. A week list's rows all fall in the week, so the useful
+/// split is a specific day versus the week as a whole. A list that does not
+/// filter by date at all has rows with no plan, and any plan — a day or a
+/// week — is what sets a row apart.
+enum ListDateScope: Sendable {
+    /// Shows one day: Today, Tomorrow.
+    case day
+    /// Shows a span of days: This Week, Next Week.
+    case range
+    /// Not filtered by date: Inbox, Anytime, spaces, projects.
+    case undated
+
+    /// Whether `todo` counts as scheduled in a list of this kind.
+    func isScheduled(_ todo: Todo) -> Bool {
+        switch self {
+        case .day: todo.assignedDate != nil && todo.assignedHasTime
+        case .range: todo.assignedDate != nil
+        case .undated: todo.assignedDate != nil || todo.weekAnchor != nil
+        }
+    }
 }
 
 extension Array where Element == Todo {

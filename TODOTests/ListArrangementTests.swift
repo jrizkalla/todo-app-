@@ -101,6 +101,56 @@ struct ListArrangementTests {
         #expect(sections.map { titles($0.todos) } == [["Dated"], ["Loose"], ["Done"]])
     }
 
+    /// A day list's rows all have that day, so it splits on having a time.
+    @Test func dayListsCountOnlyTimedRowsAsScheduled() {
+        let start = calendar.startOfDay(for: day)
+        let sections = ListArrangement.sections(
+            [
+                todo("All day", index: 0, at: start),
+                todo("Nine", index: 1, at: start.addingTimeInterval(9 * 3600), hasTime: true),
+            ],
+            sort: .manual, grouping: .schedule, dateScope: .day, calendar: calendar
+        )
+        #expect(sections.map { titles($0.todos) } == [["Nine"], ["All day"]])
+    }
+
+    /// A week list's rows all fall in the week, so it splits on having a day.
+    @Test func rangeListsCountRowsWithADayAsScheduled() {
+        let start = calendar.startOfDay(for: day)
+        let weekOnly = Todo(title: "This week", weekSchedule: .thisWeek)
+        let sections = ListArrangement.sections(
+            [
+                weekOnly,
+                todo("All day", index: 1, at: start),
+                todo("Nine", index: 2, at: start.addingTimeInterval(9 * 3600), hasTime: true),
+            ],
+            sort: .manual, grouping: .schedule, dateScope: .range, calendar: calendar
+        )
+        #expect(sections.map { titles($0.todos) } == [["All day", "Nine"], ["This week"]])
+    }
+
+    /// Elsewhere any plan counts, whether a day or a week.
+    @Test func undatedListsCountAWeekAsScheduled() {
+        let weekOnly = Todo(title: "This week", weekSchedule: .thisWeek)
+        weekOnly.sortIndex = 1
+        let sections = ListArrangement.sections(
+            [todo("Loose", index: 0), weekOnly, todo("Dated", index: 2, at: day)],
+            sort: .manual, grouping: .schedule, dateScope: .undated, calendar: calendar
+        )
+        #expect(sections.map { titles($0.todos) } == [["This week", "Dated"], ["Loose"]])
+    }
+
+    @Test func listsDeclareTheirDateScope() {
+        #expect(ListDestination.today.dateScope == .day)
+        #expect(ListDestination.tomorrow.dateScope == .day)
+        #expect(ListDestination.thisWeek.dateScope == .range)
+        #expect(ListDestination.nextWeek.dateScope == .range)
+        #expect(ListDestination.inbox.dateScope == .undated)
+        #expect(ListDestination.anytime.dateScope == .undated)
+        #expect(ListDestination.space(UUID()).dateScope == .undated)
+        #expect(ListDestination.project(UUID()).dateScope == .undated)
+    }
+
     @Test func placeGroupingFollowsSidebarOrder() throws {
         let context = try makeContext()
         let work = Space(name: "Work", sortIndex: 1)

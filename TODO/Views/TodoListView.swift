@@ -1844,6 +1844,7 @@ private struct DestinationTodoList: View {
             rows,
             sort: listSort,
             grouping: listGrouping,
+            dateScope: destination.dateScope,
             calendar: settings.calendar
         )
     }

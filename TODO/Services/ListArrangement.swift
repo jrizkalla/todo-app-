@@ -42,6 +42,7 @@ enum ListArrangement {
         _ todos: [Todo],
         sort: ListSort,
         grouping: ListGrouping,
+        dateScope: ListDateScope = .undated,
         calendar: Calendar = .current
     ) -> [ListSection] {
         let ordered = sorted(todos, by: sort, calendar: calendar)
@@ -57,7 +58,7 @@ enum ListArrangement {
         switch grouping {
         case .none: result = []
         case .place: result = placeSections(open)
-        case .schedule: result = scheduleSections(open)
+        case .schedule: result = scheduleSections(open, dateScope: dateScope)
         }
 
         if !resolved.isEmpty {
@@ -187,9 +188,14 @@ enum ListArrangement {
         todo.ancestors.first { $0.isProject }
     }
 
-    private static func scheduleSections(_ todos: [Todo]) -> [ListSection] {
-        let scheduled = todos.filter { $0.assignedDate != nil }
-        let unscheduled = todos.filter { $0.assignedDate == nil }
+    /// Scheduled rows, then unscheduled ones, where "scheduled" depends on
+    /// the kind of list — see `ListDateScope`.
+    private static func scheduleSections(
+        _ todos: [Todo],
+        dateScope: ListDateScope
+    ) -> [ListSection] {
+        let scheduled = todos.filter { dateScope.isScheduled($0) }
+        let unscheduled = todos.filter { !dateScope.isScheduled($0) }
 
         var result: [ListSection] = []
         if !scheduled.isEmpty {

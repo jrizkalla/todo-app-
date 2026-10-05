@@ -33,7 +33,9 @@ enum ListGrouping: String, Codable, CaseIterable, Sendable {
     case none
     /// By the project a row belongs to, or the space when it is in no project.
     case place
-    /// Rows with a day assigned, then rows without one.
+    /// Scheduled rows, then the rest. What "scheduled" means depends on the
+    /// list — a time in Today, a specific day in This Week, any day or week
+    /// elsewhere. See `ListDateScope`.
     case schedule
 
     var label: String {
