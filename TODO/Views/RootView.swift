@@ -89,6 +89,11 @@ struct RootView: View {
     /// answered by the surface that handled the first.
     @State private var capturedTodo: UUID?
 
+    /// "Open this to-do" from Siri, Shortcuts, or a Spotlight result — see
+    /// `OpenTodoIntent`. Observed so a request arriving while the app is
+    /// already in front is answered at once.
+    @State private var intentNavigator = IntentNavigator.shared
+
     @State private var didRunLaunchTasks = false
     @State private var importer = RemindersImporter.shared
 
@@ -149,6 +154,40 @@ struct RootView: View {
                 guard AppURL.action(for: url) == .newTodo else { return }
                 captureIntoInbox()
             }
+            .onChange(of: intentNavigator.pending) { _, pending in
+                guard pending != nil else { return }
+                claimIntentNavigation()
+            }
+    }
+
+    /// Show what an `OpenTodoIntent` or `OpenSpaceIntent` asked for.
+    ///
+    /// A to-do is shown in the list it lives in — see
+    /// `IntentNavigation.destination(for:)` — with its detail open, which is
+    /// the same place the user would find it by browsing. A project is its
+    /// own list, so it opens as one rather than as a detail page.
+    private func claimIntentNavigation() {
+        switch intentNavigator.take() {
+        case .todo(let id):
+            guard let todo = TodoQueries.todo(uuid: id, in: context) else { return }
+            show(IntentNavigation.destination(for: todo))
+            selectedTodo = todo.isProject ? nil : todo
+        case .space(let id):
+            show(.space(id))
+            selectedTodo = nil
+        case nil:
+            break
+        }
+    }
+
+    /// Put `destination` on screen in this window, wherever it is reachable.
+    private func show(_ destination: ListDestination) {
+        if destination == .inbox, showsInboxTab {
+            windowState.tab = .inbox
+        } else {
+            windowState.list = destination
+            windowState.tab = .lists
+        }
     }
 
     /// Answer Cmd+N on Today: put a new to-do in the Inbox and show it, ready
@@ -290,6 +329,9 @@ struct RootView: View {
             // first thing owed to them rather than something to do after the
             // reminder scan.
             claimPendingCapture()
+            // Likewise for Siri or Spotlight: an open request that launched
+            // the app arrives before any window exists to observe it.
+            claimIntentNavigation()
             await runLaunchTasks()
         }
         // Returning to the app re-scans, so reminders added elsewhere while it
@@ -300,6 +342,11 @@ struct RootView: View {
             // The Control Center button usually finds the app already running,
             // so this — not the launch task above — is the path that answers it.
             claimPendingCapture()
+            claimIntentNavigation()
+
+            // "Overdue" and "this week" in the search index move with the
+            // calendar, not with edits.
+            SpotlightIndexer.shared.refreshIfStale()
 
             // A day can turn over while the app is backgrounded, which is
             // exactly when a daily series falls due. Generation is idempotent,

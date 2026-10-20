@@ -15,7 +15,11 @@ struct TODOApp: App {
     /// test host is launching.
     var modelContainer: ModelContainer { Self.sharedContainer }
 
-    private static let sharedContainer: ModelContainer = .appContainerWithFallback()
+    /// Not private: App Intents and Spotlight run in this process too — Siri
+    /// launches the app in the background to answer — and they have to work
+    /// on the same container the windows do, so an edit made by voice shows up
+    /// in an open list without a reload. See `IntentStore`.
+    static let sharedContainer: ModelContainer = .appContainerWithFallback()
 
     @State private var settings = AppSettings.shared
 
@@ -24,6 +28,10 @@ struct TODOApp: App {
         // background with no scene, and that import is exactly the one the
         // widgets most need to hear about.
         CloudImportWidgetReloader.start()
+        // Here for the same reason: Siri can launch the app in the background
+        // to run an intent, and the edit it makes should reach Spotlight even
+        // though no window ever opens.
+        SpotlightIndexer.shared.start()
     }
 
     var body: some Scene {

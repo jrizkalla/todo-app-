@@ -41,16 +41,32 @@ portal and add it to the entitlements before building either.
 - `TodoStore` is `@MainActor`; a CLI entry point needs `@main` with an async
   `main()` hopping to the main actor.
 
-## Siri and App Intents
+## Siri, App Intents, and Spotlight — implemented
 
-- `TodoStore`'s methods map one-to-one onto intents: `createTodo` →
-  "Add a to-do", `setState` → "Mark done".
-- `setState` returns `StateChangeOutcome` rather than mutating blindly, so an
-  intent can surface the subtask prompt as a disambiguation instead of silently
-  cascading.
-- `Todo.uuid` and `Space.uuid` back `AppEntity` identifiers.
-- `TitleParser` gives a spoken phrase the same date/duration handling the UI
-  has — "remind me to clean the car tomorrow" resolves identically.
+Lives in `TODO/Intents/`. Everything runs in the app's own process on
+`TODOApp.sharedContainer` (see `IntentStore`), so a change made by voice shows
+up in open windows immediately and follows the same rules as an edit made by
+hand.
+
+- **Entities.** `TodoEntity` (to-dos and projects, every field as a
+  `@Property`), `ProjectEntity` (for "which project?" parameters only), and
+  `SpaceEntity` (also used by the Focus filter). All are keyed by `uuid`. The
+  queries are `EnumerableEntityQuery`, which is what gives Shortcuts a
+  "Find To-Dos" action filterable on any property.
+- **Intents.** Add, Set Status, Edit (title/notes/duration), Schedule, Set Due
+  Date, Move, Get To-Dos, Open To-Do, Open Space. Each changes a *single*
+  to-do through `TodoStore`; there is deliberately no bulk edit and no delete.
+  `setState`'s `needsSubtaskConfirmation` becomes Siri's confirmation prompt.
+- **Spoken dates.** `AddTodoIntent` runs the title through `TitleParser`, so
+  "call the plumber tomorrow" is scheduled for tomorrow — App Shortcut
+  phrases cannot carry free text, so the date has to come from the title.
+- **Spotlight.** `TodoEntity` and `SpaceEntity` are `IndexedEntity`s, which is
+  also how Siri's semantic index sees them. `SpotlightIndexer` rebuilds the
+  index after launch, daily, and after iCloud imports, and updates it
+  incrementally from SwiftData's save notifications. Writes from the widget's
+  process are picked up by the next rebuild. Tapping a result runs
+  `OpenTodoIntent`, which `RootView` answers through `IntentNavigator`.
+- **Phrases.** `TodoAppShortcuts` holds the zero-setup Siri phrases.
 
 ## Export
 

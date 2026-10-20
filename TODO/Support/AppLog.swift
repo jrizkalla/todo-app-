@@ -15,4 +15,5 @@ nonisolated enum AppLog {
     static let location = Logger(subsystem: subsystem, category: "location")
     static let calendar = Logger(subsystem: subsystem, category: "calendar")
     static let ui = Logger(subsystem: subsystem, category: "ui")
+    static let intents = Logger(subsystem: subsystem, category: "intents")
 }
