@@ -34,8 +34,25 @@ struct TodoRow : View {
     /// different questions — "the row I am reading" against "one of the rows I
     /// am about to complete" — and a batch of ten expanded rows would fill the
     /// screen with fields nobody is typing into. A multi-selected row keeps its
-    /// collapsed shape and is only tinted.
+    /// collapsed contents and is drawn either on the expanded row's card —
+    /// see `showsCard` — or, in iOS's Select mode, as part of a `SelectionMark`
+    /// block.
     var isMultiSelected: Bool = false
+
+    /// Set while iOS's Select mode is on: every row grows a selection circle,
+    /// and picked rows run together into one tinted block.
+    var selectionMark: SelectionMark?
+
+    /// Whether the row is drawn on its card: the padding, fill, shadow and
+    /// border that say "selected".
+    ///
+    /// Shared by both kinds of selection so they cannot drift apart. They once
+    /// had separate treatments — an accent tint over a collapsed row's tight
+    /// padding — and a multi-selected row came out cramped against its own
+    /// outline, looking like a different feature from the row a tap selects.
+    /// A row in Select mode is the exception: it is tinted as part of a block
+    /// instead, so a run of picked rows reads as one selection.
+    private var showsCard: Bool { isSelected || (isMultiSelected && selectionMark == nil) }
     var onToggle: (Todo) -> Void
     var onSelectState: (CompletionState) -> Void
     var onTitleChange: (String) -> Void
@@ -90,7 +107,9 @@ struct TodoRow : View {
                     onSelect: onSelectState
                 ).padding([.top], isSelected ? 3 : 0) // TODO: Tune for macos?
                 
-                VStack(alignment: .leading) {
+                // Not a `VStack`: see `RowLinesLayout` for the gap it left
+                // under a collapsed row's card.
+                RowLinesLayout(hiddenLineGaps: hiddenLineGaps) {
                     // The title is one view in both states rather than a field
                     // swapped for a label. Two branches of an `if` are separate
                     // views to SwiftUI, so it cross-fades between them — which
@@ -136,11 +155,7 @@ struct TodoRow : View {
                     // growth, and this one sits between two things that are
                     // already animating.
                     recurrenceChip
-                        .frame(height: isSelected ? nil : 0, alignment: .top)
-                        .opacity(isSelected ? 1 : 0)
-                        .allowsHitTesting(isSelected)
-                        .accessibilityHidden(!isSelected)
-                        .clipped()
+                        .modifier(ExpandedReveal(isExpanded: isSelected))
 
                     // Grows out of nothing rather than being inserted.
                     //
@@ -154,11 +169,7 @@ struct TodoRow : View {
                         .textFieldStyle(.plain)
                         .lineLimit(1...6)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .frame(height: isSelected ? nil : 0, alignment: .top)
-                        .opacity(isSelected ? 1 : 0)
-                        .allowsHitTesting(isSelected)
-                        .accessibilityHidden(!isSelected)
-                        .clipped()
+                        .modifier(ExpandedReveal(isExpanded: isSelected))
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 #if os(macOS)
@@ -195,6 +206,15 @@ struct TodoRow : View {
                 .allowsHitTesting(isSelected)
                 .accessibilityHidden(!isSelected)
                 .clipped()
+
+                // Grown from the trailing edge, like the chevron, so the
+                // badges make room for it as it arrives rather than jumping.
+                SelectionCircle(isSelected: isMultiSelected)
+                    .frame(width: selectionMark == nil ? 0 : nil, alignment: .trailing)
+                    .opacity(selectionMark == nil ? 0 : 1)
+                    .clipped()
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
         }
         // Pinned to the top so the extra height all appears below the title.
@@ -207,25 +227,20 @@ struct TodoRow : View {
             menu()
         }
         .padding([.leading, .trailing], 7)
-        .padding([.top, .bottom], isSelected ? 8 : 1)
+        .padding([.top, .bottom], showsCard ? 8 : 1)
         // Clipping is what turns the height change into a reveal: the notes
         // field is full-size throughout and simply spends the animation outside
         // the row's bounds, so the text slides into view instead of stretching.
         .clipShape(RoundedRectangle(cornerRadius: Theme.Metrics.cornerRadius))
-        // Over the card rather than under it: the expanded row's card is opaque,
-        // so a tint in the background would be hidden on exactly the row the
-        // user is most likely to be looking at. Non-interactive, so the tint
-        // never eats a tap meant for the title beneath it.
-        .overlay {
-            RoundedRectangle(cornerRadius: Theme.Metrics.cornerRadius)
-                .fill(Color.accentColor.opacity(isMultiSelected ? 0.16 : 0))
-                .allowsHitTesting(false)
-        }
         .overlay(borderOverlay)
         // One animation for every part of the expansion — height, card, border,
-        // and chevron — so they arrive together rather than in two waves.
+        // and chevron — so they arrive together rather than in two waves. The
+        // same curve for joining a multi-selection, so picking a row feels like
+        // selecting one rather than like a second, quicker kind of highlight.
         .animation(Theme.Animation.rowExpand, value: isSelected)
-        .animation(Theme.Animation.quick, value: isMultiSelected)
+        .animation(Theme.Animation.rowExpand, value: isMultiSelected)
+        .animation(Theme.Animation.rowExpand, value: selectionMark)
+        .background { selectionBlock }
         .background {
             // Always mounted and faded by opacity rather than swapped for an
             // `EmptyView`: the card has to resize *with* the row, and a
@@ -246,7 +261,7 @@ struct TodoRow : View {
                     color: todo.color.opacity(0.1),
                     radius: Theme.Metrics.rowShadowRadius / 2
                 )
-                .opacity(isSelected ? 1 : 0)
+                .opacity(showsCard ? 1 : 0)
         }
         .onAppear {
             todoTitle = todo.title
@@ -330,7 +345,7 @@ struct TodoRow : View {
     var borderOverlay: some View {
         RoundedRectangle(cornerRadius: Theme.Metrics.cornerRadius)
             .strokeBorder(borderColor, style: borderStyle)
-            .opacity(isSelected || isMultiSelected || todo.standsInForItsSeries ? 1 : 0)
+            .opacity(showsCard || todo.standsInForItsSeries ? 1 : 0)
     }
 
     /// A template standing in for its series is drawn dashed.
@@ -353,16 +368,160 @@ struct TodoRow : View {
     /// chip and its marker, and matching that keeps one series speaking with
     /// one voice.
     private var borderColor: Color {
-        // The accent wins over the to-do's own colour while it is part of a
-        // selection: what the outline is saying then is "this is one of the
-        // rows you picked", which is the app speaking rather than the to-do.
-        if isMultiSelected { return .accentColor }
-        if todo.standsInForItsSeries && !isSelected {
+        if todo.standsInForItsSeries && !showsCard {
             return todo.isDormantRecurrenceTemplate ? .orange : todo.color.opacity(0.7)
         }
         return todo.color
     }
     
+    /// This row's share of a Select-mode block.
+    ///
+    /// Square where it meets a picked neighbour and rounded where the run
+    /// ends, and grown out over the gap the list leaves around the row, so a
+    /// run of picked rows draws as one continuous shape.
+    @ViewBuilder
+    private var selectionBlock: some View {
+        if let mark = selectionMark {
+            let radius = Theme.Metrics.selectionBlockCornerRadius
+            UnevenRoundedRectangle(
+                topLeadingRadius: mark.joinsAbove ? 0 : radius,
+                bottomLeadingRadius: mark.joinsBelow ? 0 : radius,
+                bottomTrailingRadius: mark.joinsBelow ? 0 : radius,
+                topTrailingRadius: mark.joinsAbove ? 0 : radius
+            )
+            // Opaque, so where two rows' tints overlap across the seam
+            // between them the overlap does not show as a darker line.
+            .fill(Color.selectionBlock)
+            .padding(EdgeInsets(
+                top: -mark.bleed.top,
+                leading: -mark.bleed.leading,
+                bottom: -mark.bleed.bottom,
+                trailing: -mark.bleed.trailing
+            ))
+            .opacity(isMultiSelected ? 1 : 0)
+        }
+    }
+
+    /// Shows a view only while the row is expanded, without inserting it:
+    /// collapsed, it is clipped to a zero height, which `RowLinesLayout` can
+    /// then leave out of the row's spacing.
+    private struct ExpandedReveal: ViewModifier {
+        let isExpanded: Bool
+
+        func body(content: Content) -> some View {
+            content
+                .frame(height: isExpanded ? nil : 0, alignment: .top)
+                .opacity(isExpanded ? 1 : 0)
+                .allowsHitTesting(isExpanded)
+                .accessibilityHidden(!isExpanded)
+                .clipped()
+        }
+    }
+
+    /// What a line clipped to nothing does with the gap a `VStack` would leave
+    /// above it. See `RowLinesLayout`.
+    nonisolated enum HiddenLineGaps {
+        /// Leave it, as a `VStack` would: a bare row's rhythm in the list.
+        case keep
+        /// Close it up, so a card fits its visible lines evenly.
+        case drop
+        /// Keep the room but share it out above and below the visible lines,
+        /// so a Select-mode tint sits evenly round them without the row
+        /// changing height as the mode comes and goes.
+        case split
+    }
+
+    private var hiddenLineGaps: HiddenLineGaps {
+        if showsCard { return .drop }
+        return selectionMark == nil ? .keep : .split
+    }
+
+    /// The row's lines — title, status line, and what expanding reveals —
+    /// stacked like a leading-aligned `VStack`, except that a line clipped to
+    /// nothing need not take its gap with it — see `HiddenLineGaps`.
+    ///
+    /// A `VStack` puts its spacing *between* children whatever their height, so
+    /// the notes field, clipped to zero while collapsed, still left a full gap
+    /// under the status line. On a bare row that gap is simply part of the
+    /// list's rhythm, and is kept. On a multi-selected row — collapsed, but on
+    /// the card, or under a Select-mode tint — it gave the selection a deep
+    /// bottom margin over a shallow top.
+    ///
+    /// The gaps that remain are SwiftUI's own rather than a fixed number. They
+    /// follow the text — wider under a label than under the expanded row's
+    /// title field — and a constant would have moved one or the other.
+    private struct RowLinesLayout: Layout {
+        var hiddenLineGaps: HiddenLineGaps
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            let sizes = sizes(of: subviews, width: proposal.width)
+            let gaps = gaps(between: subviews, sizes: sizes, keepingHidden: hiddenLineGaps != .drop)
+            return CGSize(
+                width: proposal.width ?? sizes.map(\.width).max() ?? 0,
+                height: sizes.map(\.height).reduce(0, +) + gaps.reduce(0, +)
+            )
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            let sizes = sizes(of: subviews, width: bounds.width)
+            let gaps = gaps(between: subviews, sizes: sizes, keepingHidden: hiddenLineGaps == .keep)
+            var y = bounds.minY + splitOffset(subviews: subviews, sizes: sizes)
+            for index in subviews.indices {
+                y += gaps[index]
+                subviews[index].place(
+                    at: CGPoint(x: bounds.minX, y: y),
+                    proposal: ProposedViewSize(width: bounds.width, height: sizes[index].height)
+                )
+                y += sizes[index].height
+            }
+        }
+
+        /// The top of the visible lines is the row's top, so the checkbox —
+        /// aligned to it beside these lines — moves down with them under
+        /// `.split` instead of staying hard against the tint's top edge.
+        func explicitAlignment(
+            of guide: VerticalAlignment,
+            in bounds: CGRect,
+            proposal: ProposedViewSize,
+            subviews: Subviews,
+            cache: inout ()
+        ) -> CGFloat? {
+            guard guide == .top, hiddenLineGaps == .split else { return nil }
+            let sizes = sizes(of: subviews, width: bounds.width)
+            return bounds.minY + splitOffset(subviews: subviews, sizes: sizes)
+        }
+
+        /// Under `.split`, half the room the hidden lines' gaps took, which
+        /// goes above the lines that show; the other half falls below them.
+        private func splitOffset(subviews: Subviews, sizes: [CGSize]) -> CGFloat {
+            guard hiddenLineGaps == .split else { return 0 }
+            let kept = gaps(between: subviews, sizes: sizes, keepingHidden: true)
+            let dropped = gaps(between: subviews, sizes: sizes, keepingHidden: false)
+            return (kept.reduce(0, +) - dropped.reduce(0, +)) / 2
+        }
+
+        private func sizes(of subviews: Subviews, width: CGFloat?) -> [CGSize] {
+            subviews.map { $0.sizeThatFits(ProposedViewSize(width: width, height: nil)) }
+        }
+
+        /// The gap above each line: the stack's usual spacing from the line
+        /// before it, skipping lines with no height unless they keep theirs.
+        private func gaps(between subviews: Subviews, sizes: [CGSize], keepingHidden: Bool) -> [CGFloat] {
+            var gaps = Array(repeating: CGFloat(0), count: subviews.count)
+            var previous: Int?
+            for index in subviews.indices where keepingHidden || sizes[index].height > 0 {
+                if let previous {
+                    gaps[index] = subviews[previous].spacing.distance(
+                        to: subviews[index].spacing,
+                        along: .vertical
+                    )
+                }
+                previous = index
+            }
+            return gaps
+        }
+    }
+
     private struct Badge: Identifiable {
         let id = UUID()
         let text: String
@@ -636,4 +795,93 @@ struct TodoRowHost : View {
     .previewEnvironment()
 }
 
+#endif
+
+/// Where a row sits in a run of Select-mode picks, and how far its tint has to
+/// reach to meet its neighbours'.
+struct SelectionMark: Equatable {
+    /// The row drawn directly above is picked too.
+    var joinsAbove = false
+    /// The row drawn directly below is picked too.
+    var joinsBelow = false
+    /// The gap around the row the list leaves empty, which the tint covers so
+    /// neighbouring picks touch.
+    var bleed = EdgeInsets()
+}
+
+/// The circle a row shows at its trailing edge in Select mode.
+///
+/// An empty ring when the row is not picked, and a filled one with an inner
+/// ring when it is — the mark that says the row is in the batch.
+private struct SelectionCircle: View {
+    let isSelected: Bool
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .strokeBorder(Color.secondary.opacity(0.45), lineWidth: 1.5)
+                .opacity(isSelected ? 0 : 1)
+            Circle()
+                .fill(Color.accentColor)
+                .overlay {
+                    Circle()
+                        .strokeBorder(Color.selectionRing, lineWidth: 2)
+                        .padding(2.5)
+                }
+                .scaleEffect(isSelected ? 1 : 0.4)
+                .opacity(isSelected ? 1 : 0)
+        }
+        .frame(width: Theme.Metrics.selectionCircleSize, height: Theme.Metrics.selectionCircleSize)
+        .padding(.leading, 6)
+    }
+}
+
+private extension Color {
+    /// The Select-mode tint, mixed down onto the list's background so it is
+    /// opaque. See `TodoRow.selectionBlock`.
+    static var selectionBlock: Color {
+        #if os(iOS)
+        Color(uiColor: UIColor { selectionBlockColor(for: $0) })
+        #else
+        Color.accentColor.opacity(Theme.Metrics.selectionBlockOpacity)
+        #endif
+    }
+
+    /// The ring inside a picked row's selection circle.
+    ///
+    /// White on a light appearance. On a dark one a white ring glares against
+    /// everything round it, so it takes the tint instead and reads as a gap
+    /// cut through the circle to the row behind.
+    static var selectionRing: Color {
+        #if os(iOS)
+        Color(uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark ? selectionBlockColor(for: traits) : .white
+        })
+        #else
+        .white
+        #endif
+    }
+}
+
+#if os(iOS)
+/// The tint mixed onto the background by hand, per appearance.
+///
+/// A dark appearance needs a stronger share of the accent: the light mix put
+/// onto black came out close to black itself, and a picked row barely showed.
+private func selectionBlockColor(for traits: UITraitCollection) -> UIColor {
+    let isDark = traits.userInterfaceStyle == .dark
+    let amount = isDark ? Theme.Metrics.selectionBlockOpacityDark : Theme.Metrics.selectionBlockOpacity
+    let tint = UIColor(Color.accentColor).resolvedColor(with: traits)
+    let base = UIColor.systemBackground.resolvedColor(with: traits)
+    var (tr, tg, tb, ta): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+    var (br, bg, bb, ba): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+    tint.getRed(&tr, green: &tg, blue: &tb, alpha: &ta)
+    base.getRed(&br, green: &bg, blue: &bb, alpha: &ba)
+    return UIColor(
+        red: br + (tr - br) * amount,
+        green: bg + (tg - bg) * amount,
+        blue: bb + (tb - bb) * amount,
+        alpha: 1
+    )
+}
 #endif

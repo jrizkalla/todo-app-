@@ -32,6 +32,19 @@ enum Theme {
         /// stay in step when either is retuned.
         static let checkboxCornerRadius: CGFloat = 5
 
+        // MARK: Select mode
+
+        /// The tint behind picked rows in iOS's Select mode. Light enough that
+        /// a run of them stays readable as rows rather than one blue slab.
+        static let selectionBlockOpacity: Double = 0.2
+        /// The same on a dark appearance, where the light mix onto black is
+        /// too close to black to show.
+        static let selectionBlockOpacityDark: Double = 0.38
+        /// Rounding of a run of picked rows, at its two ends only.
+        static let selectionBlockCornerRadius: CGFloat = 10
+        /// The selection circle each row grows at its trailing edge.
+        static let selectionCircleSize: CGFloat = 22
+
         // MARK: Selected-row shadow
 
         /// Blur radius of the lift under an expanded row.

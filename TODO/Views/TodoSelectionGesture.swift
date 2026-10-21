@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 /// Which of the three things a click on a row meant.
 ///
@@ -36,10 +39,9 @@ enum RowClickIntent: Equatable {
 
 /// The tap that selects a row, in the shape each platform expects.
 ///
-/// On macOS the modifier keys say what the user meant, so a row carries three
-/// recognizers: Shift-click extends, Cmd-click toggles, and a plain click does
-/// whatever the list normally does — expand the row, or open its detail on a
-/// second click. There is no mode to enter and nothing to turn off, which is
+/// On macOS the modifier keys say what the user meant: Shift-click extends,
+/// Cmd-click toggles, and a plain click does whatever the list normally does —
+/// expand the row, or open its detail on a second click. There is no mode to enter and nothing to turn off, which is
 /// how every other Mac list behaves.
 ///
 /// On iOS there are no modifiers, so selection is a mode: while it is on, every
@@ -73,20 +75,44 @@ struct TodoSelectionGesture: ViewModifier {
             // gesture actually matches — a stationary click or a drag past the
             // threshold — win instead of the tap winning by default.
             //
-            // Ordered most specific first: a Shift-Cmd-click reaches the shift
-            // recognizer, and `RowClickIntent` agrees with that ordering rather
-            // than restating it.
-            .simultaneousGesture(TapGesture().modifiers(.shift).onEnded { perform(.shift) })
-            .simultaneousGesture(TapGesture().modifiers(.command).onEnded { perform(.command) })
-            .simultaneousGesture(TapGesture().onEnded { perform([]) })
+            // One recognizer that reads the click's modifiers, not one per
+            // modifier. Simultaneous recognizers all fire for a press they
+            // match, and an unmodified `TapGesture` matches a modified click
+            // too — so a Cmd-click also ran the plain tap, which moved the
+            // cursor onto the clicked row first: the row that had been
+            // selected dropped out, and the clicked one expanded beside the
+            // selection it had just joined.
+            .simultaneousGesture(TapGesture().onEnded { perform(Self.currentModifiers) })
         #else
         // There are no modifiers on iOS, so the mode is the whole decision.
         content.onTapGesture { perform([]) }
         #endif
     }
 
+    #if os(macOS)
+    /// The modifier keys held for the click being handled.
+    ///
+    /// Read from the event itself where there is one, so a key let go between
+    /// the mouse-up and this running cannot change what the click meant.
+    private static var currentModifiers: EventModifiers {
+        let flags = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
+        var modifiers: EventModifiers = []
+        if flags.contains(.shift) { modifiers.insert(.shift) }
+        if flags.contains(.command) { modifiers.insert(.command) }
+        return modifiers
+    }
+    #endif
+
     /// Route a click through the shared rule and run whatever it resolved to.
     private func perform(_ modifiers: EventModifiers) {
+        // The list passes whether a selection is up, which on a Mac is not a
+        // mode: honouring it made every plain click after a Cmd-click toggle
+        // too, so there was no way back to selecting a single row.
+        #if os(macOS)
+        let isSelecting = false
+        #else
+        let isSelecting = self.isSelecting
+        #endif
         switch RowClickIntent.resolve(modifiers: modifiers, isSelecting: isSelecting) {
         case .plain: onPlainTap()
         case .toggle: onToggle()

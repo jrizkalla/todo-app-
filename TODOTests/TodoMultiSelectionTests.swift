@@ -149,15 +149,29 @@ struct TodoMultiSelectionTests {
         #expect(selection.count == 0)
     }
 
-    /// Deselecting the last row on iOS leaves the mode on — the user turned it
-    /// on and only they turn it off.
-    @Test func explicitModeSurvivesAnEmptiedSelection() {
+    /// Deselecting the last row ends the mode on iOS too: a Select mode with
+    /// nothing picked is only a bar of actions with nothing to act on.
+    @Test func explicitModeEndsWhenTheLastRowIsPutDown() {
         var selection = TodoMultiSelection()
         selection.beginExplicit()
         selection.apply(.toggle, to: order[0], in: order)
         selection.apply(.toggle, to: order[0], in: order)
 
-        #expect(selection.isActive)
+        #expect(!selection.isActive)
+        #expect(!selection.isExplicit)
+    }
+
+    /// Completing the whole batch filters every picked row out of Today; the
+    /// mode goes with them.
+    @Test func explicitModeEndsWhenEveryPickedRowLeaves() {
+        var selection = TodoMultiSelection()
+        selection.beginExplicit()
+        selection.apply(.toggle, to: order[0], in: order)
+        selection.apply(.toggle, to: order[1], in: order)
+
+        selection.reconcile(with: [order[2], order[3]])
+
+        #expect(!selection.isActive)
     }
 
     @Test func clearLeavesTheMode() {
@@ -268,5 +282,49 @@ struct RowClickIntentTests {
     @Test func unclaimedModifiersFallThroughToAPlainClick() {
         #expect(RowClickIntent.resolve(modifiers: .option, isSelecting: false) == .plain)
         #expect(RowClickIntent.resolve(modifiers: .control, isSelecting: false) == .plain)
+    }
+}
+
+/// Swiping a row on iOS: the way into Select mode as well as a way to pick
+/// rows once inside it.
+struct TodoMultiSelectionSwipeTests {
+
+    private let order: [UUID] = (0..<4).map { _ in UUID() }
+
+    @Test func swipingARowSelectsItAndTurnsTheModeOn() {
+        var selection = TodoMultiSelection()
+        selection.swipe(order[2], in: order)
+
+        #expect(selection.ids == [order[2]])
+        #expect(selection.isExplicit)
+    }
+
+    @Test func swipingAnotherRowAddsIt() {
+        var selection = TodoMultiSelection()
+        selection.swipe(order[0], in: order)
+        selection.swipe(order[3], in: order)
+
+        #expect(selection.ids == [order[0], order[3]])
+    }
+
+    @Test func swipingAPickedRowPutsItDown() {
+        var selection = TodoMultiSelection()
+        selection.swipe(order[1], in: order)
+        selection.swipe(order[2], in: order)
+        selection.swipe(order[1], in: order)
+
+        #expect(selection.ids == [order[2]])
+        #expect(selection.isActive)
+    }
+
+    /// Swiping the last picked row ends the mode rather than leaving an
+    /// empty one behind.
+    @Test func swipingTheLastPickedRowEndsTheMode() {
+        var selection = TodoMultiSelection()
+        selection.swipe(order[1], in: order)
+        selection.swipe(order[1], in: order)
+
+        #expect(!selection.isActive)
+        #expect(!selection.isExplicit)
     }
 }

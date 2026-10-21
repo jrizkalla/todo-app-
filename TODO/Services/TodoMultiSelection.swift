@@ -77,6 +77,13 @@ struct TodoMultiSelection: Equatable {
         case .toggle:
             if ids.contains(id) {
                 ids.remove(id)
+                // Putting the last row down ends the selection, mode and all:
+                // a Select mode with nothing in it is only a bar of actions
+                // that have nothing to act on.
+                if ids.isEmpty {
+                    clear()
+                    return
+                }
                 // The anchor cannot stay on a row that is no longer picked, or
                 // a following shift-click would measure from a gap. The row
                 // just deselected is still where the user's attention is, so
@@ -127,6 +134,17 @@ struct TodoMultiSelection: Equatable {
         return previous
     }
 
+    // MARK: Swiping
+
+    /// iOS's swipe-to-select: flip one row, and turn the mode on if it is not
+    /// already — a swipe is a way into Select mode as well as a way to pick
+    /// a row once inside it.
+    mutating func swipe(_ id: UUID, in order: [UUID]) {
+        apply(.toggle, to: id, in: order)
+        // Unless that swipe put the last row down, which ends the mode.
+        if !ids.isEmpty { isExplicit = true }
+    }
+
     // MARK: Mode
 
     /// Turn the explicit mode on — iOS's "Select" button.
@@ -154,12 +172,16 @@ struct TodoMultiSelection: Equatable {
     /// Called when the visible set changes — completing a batch of to-dos in
     /// Today filters them all out, and a selection left pointing at rows that
     /// are gone would have the action bar reporting a count the user cannot
-    /// see. The mode itself survives: on iOS the user turned it on and only
-    /// they should turn it off.
+    /// see. Losing every row ends the mode, as putting the last one down does:
+    /// completing the whole batch is the end of it.
     mutating func reconcile(with order: [UUID]) {
         guard !ids.isEmpty else { return }
         let visible = Set(order)
         ids.formIntersection(visible)
+        if ids.isEmpty {
+            clear()
+            return
+        }
         extent.formIntersection(visible)
         // An anchor naming a row that has gone would measure the next range
         // from nowhere, so it is dropped rather than guessed at.

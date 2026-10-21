@@ -639,6 +639,12 @@ private struct DestinationTodoList: View {
             // corner. See `MultiSelectPresence`.
             .onChange(of: multiSelection.isActive) { _, active in
                 MultiSelectPresence.shared.setActive(active)
+                // The expanded row stands down once several are being picked.
+                // Left open, it is one row in two states at once — live fields
+                // and a chevron beside rows that have neither — and in iOS's
+                // mode its title field took the tap meant to select it, so it
+                // could never join the selection.
+                if active { collapseCursorRow() }
             }
             // A list left with a selection still up — switching tabs, or the pane
             // being torn down — must not leave the button hidden behind it.
@@ -650,7 +656,7 @@ private struct DestinationTodoList: View {
                     // say "and this one too". Toggles, so the same control is also
                     // the way back out.
                     Button {
-                        withAnimation(Theme.Animation.quick) {
+                        withAnimation(Theme.Animation.rowExpand) {
                             if multiSelection.isActive {
                                 multiSelection.clear()
                             } else {
@@ -730,6 +736,7 @@ private struct DestinationTodoList: View {
     
     @ViewBuilder
     private func rows(_ sections: [ListSection], visibleTodos: [Todo]) -> some View {
+        let marks = selectionMarks(in: sections)
         if visibleTodos.isEmpty && isSearching {
             SearchEmptyState(query: searchText, scopeDescription: searchScopeDescription)
         } else if visibleTodos.isEmpty && !showsPendingReminders {
@@ -776,7 +783,7 @@ private struct DestinationTodoList: View {
                 ForEach(sections) { section in
                     if let title = section.title {
                         Section {
-                            ForEach(section.todos) { todo in todoRow(todo) }
+                            ForEach(section.todos) { todo in todoRow(todo, marks: marks) }
                         } header: {
                             ListSectionHeader(
                                 title: title,
@@ -786,7 +793,7 @@ private struct DestinationTodoList: View {
                             )
                         }
                     } else {
-                        ForEach(section.todos) { todo in todoRow(todo) }
+                        ForEach(section.todos) { todo in todoRow(todo, marks: marks) }
                     }
                 }
                 // No `onMove`. It is SwiftUI's own reordering gesture, and on
@@ -830,7 +837,8 @@ private struct DestinationTodoList: View {
 
     /// One top-level row, with its nested subtasks and swipe actions.
     @ViewBuilder
-    private func todoRow(_ todo: Todo) -> some View {
+    private func todoRow(_ todo: Todo, marks: [UUID: SelectionMark]) -> some View {
+        let subtasks = nestedSubtasks(of: todo)
         VStack(spacing: 0) {
             TodoRow(
                 todo: todo,
@@ -843,6 +851,7 @@ private struct DestinationTodoList: View {
                 // and opened the detail on a single tap.
                 isSelected: cursor.selection == todo.uuid,
                 isMultiSelected: multiSelection.contains(todo.uuid),
+                selectionMark: marks[todo.uuid],
                 onToggle: { _ in handleToggle(todo) },
                 onSelectState: { handleSetState(todo, to: $0) },
                 onTitleChange: { handleTitleChange($0, for: todo) },
@@ -853,6 +862,12 @@ private struct DestinationTodoList: View {
                 onEditRecurrence: { openRecurrence(for: $0) },
                 focusedTodoID: $focusedTodoID
             )
+            .modifiedBy {
+                swipeToSelect($0, todo: todo, verticalBleed: EdgeInsets(
+                    top: rowInsets.top, leading: 0,
+                    bottom: subtasks.isEmpty ? rowInsets.bottom : 0, trailing: 0
+                ))
+            }
             // The tap that expands a row is attached here rather
             // than inside the row, which captures no taps of its
             // own: only the list knows that expanding is also a
@@ -881,12 +896,13 @@ private struct DestinationTodoList: View {
             // appearing as separate top-level rows — except in the
             // Logbook, which lists finished work flat, so nesting
             // would show a completed subtask twice.
-            ForEach(nestedSubtasks(of: todo)) { subtask in
+            ForEach(subtasks) { subtask in
                 TodoRow(
                     todo: subtask,
                     showsSpace: false,
                     isSelected: cursor.selection == subtask.uuid,
                     isMultiSelected: multiSelection.contains(subtask.uuid),
+                    selectionMark: marks[subtask.uuid],
                     onToggle: { _ in handleToggle(subtask) },
                     onSelectState: { handleSetState(subtask, to: $0) },
                     onTitleChange: { _ in },
@@ -901,6 +917,12 @@ private struct DestinationTodoList: View {
                     onEditRecurrence: { openRecurrence(for: $0) },
                     focusedTodoID: $focusedTodoID
                 )
+                .modifiedBy {
+                    swipeToSelect($0, todo: subtask, verticalBleed: EdgeInsets(
+                        top: 0, leading: 0,
+                        bottom: subtask.uuid == subtasks.last?.uuid ? rowInsets.bottom : 0, trailing: 0
+                    ))
+                }
                 .padding(.leading, 28)
                 .contentShape(Rectangle())
                 .todoSelectionGesture(
@@ -921,6 +943,9 @@ private struct DestinationTodoList: View {
             rowInsets
         )
         .listRowSeparator(.hidden)
+        #if os(macOS)
+        // On iOS the trailing swipe selects, and deletes only when it is
+        // carried all the way — see `swipeToSelect`.
         .swipeActions(edge: .trailing) {
             Button(role: .destructive) {
                 requestDelete(todo)
@@ -928,6 +953,7 @@ private struct DestinationTodoList: View {
                 Label("Delete", systemImage: "trash")
             }
         }
+        #endif
         // Leading swipe schedules, which is the most common edit
         // after creating something.
         .swipeActions(edge: .leading) {
@@ -940,6 +966,103 @@ private struct DestinationTodoList: View {
             .tint(.blue)
         }
     }
+
+    // MARK: Swipe to select
+
+    /// Each row's place in a run of picks, while iOS's Select mode is on.
+    /// Empty otherwise, and always on macOS, where picked rows are drawn on
+    /// their cards instead.
+    ///
+    /// Worked out per section: a header between two picked rows breaks the
+    /// run, so they are drawn as two blocks rather than one spanning it.
+    private func selectionMarks(in sections: [ListSection]) -> [UUID: SelectionMark] {
+        #if os(iOS)
+        guard multiSelection.isActive else { return [:] }
+        var marks: [UUID: SelectionMark] = [:]
+        // How far a row's tint reaches sideways: nearly to the screen edge,
+        // past the row's own inset.
+        let side: CGFloat = rowInsets.leading - 3
+        for section in sections {
+            var lines: [(id: UUID, bleed: EdgeInsets)] = []
+            for todo in section.todos {
+                let subtasks = nestedSubtasks(of: todo)
+                // A parent and its subtasks share one list row, stacked with
+                // no gap, so only the outer edges of that row have an inset
+                // for the tint to cover.
+                lines.append((todo.uuid, EdgeInsets(
+                    top: rowInsets.top,
+                    leading: side,
+                    bottom: subtasks.isEmpty ? rowInsets.bottom : 0,
+                    trailing: side
+                )))
+                for (index, subtask) in subtasks.enumerated() {
+                    lines.append((subtask.uuid, EdgeInsets(
+                        top: 0,
+                        // Back out past the subtask's indent, so a picked
+                        // subtask lines up with a picked parent.
+                        leading: side + 28,
+                        bottom: index == subtasks.count - 1 ? rowInsets.bottom : 0,
+                        trailing: side
+                    )))
+                }
+            }
+            for (index, line) in lines.enumerated() {
+                let joinsAbove = index > 0 && multiSelection.contains(lines[index - 1].id)
+                let joinsBelow = index + 1 < lines.count && multiSelection.contains(lines[index + 1].id)
+                var bleed = line.bleed
+                // The list leaves a little more between rows than their insets
+                // — a seam the two tints would otherwise show either side of.
+                // Reached over only where the neighbour is picked too, and only
+                // across a gap between rows rather than within one.
+                if joinsAbove && bleed.top > 0 { bleed.top += Self.rowSeam }
+                if joinsBelow && bleed.bottom > 0 { bleed.bottom += Self.rowSeam }
+                marks[line.id] = SelectionMark(
+                    joinsAbove: joinsAbove,
+                    joinsBelow: joinsBelow,
+                    bleed: bleed
+                )
+            }
+        }
+        return marks
+        #else
+        return [:]
+        #endif
+    }
+
+    /// How much further apart the list draws two rows than their insets say.
+    private static let rowSeam: CGFloat = 3
+
+    /// The trailing swipe. A no-op on macOS, which keeps the system's
+    /// swipe-to-delete.
+    @ViewBuilder
+    private func swipeToSelect(_ row: some View, todo: Todo, verticalBleed: EdgeInsets) -> some View {
+        #if os(iOS)
+        let id = todo.uuid
+        row
+            .todoSwipeToSelect(
+                isEnabled: focusedTodoID != id,
+                verticalBleed: verticalBleed,
+                onSelect: { swipeSelect(todo) },
+                // Straight to the store, with no confirmation even for a
+                // parent: the swipe had to go all the way across, and the
+                // delete — subtasks included — is one Undo away.
+                onDelete: { withAnimation(Theme.Animation.listChange) { store.delete(todo) } }
+            )
+        #else
+        row
+        #endif
+    }
+
+    #if os(iOS)
+    /// A swipe let go past the select threshold: flip the row, and turn
+    /// Select mode on if it is not already.
+    private func swipeSelect(_ todo: Todo) {
+        focusedTodoID = nil
+        withAnimation(Theme.Animation.rowExpand) {
+            multiSelection.swipe(todo.uuid, in: visibleRowOrder)
+        }
+    }
+    #endif
 
     /// The "nothing here" screen.
     ///
@@ -1143,6 +1266,16 @@ private struct DestinationTodoList: View {
     /// inner control and takes its own taps, so typing in an expanded row is
     /// unaffected by this. Only taps that missed every control reach the row.
     private func handleRowTap(_ todo: Todo) {
+        // A plain click puts a multi-selection down and selects this row
+        // alone, the way any Mac list answers one. Only macOS gets here with a
+        // selection up — in iOS's mode every tap toggles instead.
+        if multiSelection.isActive {
+            withAnimation(Theme.Animation.rowExpand) {
+                multiSelection.clear()
+                selectRow(todo)
+            }
+            return
+        }
         if cursor.selection == todo.uuid {
             showDetail(for: todo)
         } else {
@@ -1200,6 +1333,11 @@ private struct DestinationTodoList: View {
         // reaches the row they were heading for would make selecting anything
         // past one screenful impossible.
         guard !multiSelection.isActive else { return }
+        collapseCursorRow()
+    }
+
+    /// Collapse the expanded row and take the caret out of it.
+    private func collapseCursorRow() {
         guard cursor.selection != nil || focusedTodoID != nil else { return }
         focusedTodoID = nil
         withAnimation(Theme.Animation.rowExpand) { cursor.select(nil) }
@@ -1212,7 +1350,14 @@ private struct DestinationTodoList: View {
         // Text focus and multi-selection are incompatible: the caret is in one
         // row, and this is about several.
         focusedTodoID = nil
-        withAnimation(Theme.Animation.quick) {
+        withAnimation(Theme.Animation.rowExpand) {
+            // Click one row, Cmd-click another, and both are selected — the
+            // row already selected is part of what the user is building on,
+            // as it is for Shift-click below. Without this the first row
+            // collapsed out of the selection the moment a second joined it.
+            if multiSelection.ids.isEmpty, let cursorID = cursor.selection, cursorID != todo.uuid {
+                multiSelection.apply(.replace, to: cursorID, in: visibleRowOrder)
+            }
             multiSelection.apply(.toggle, to: todo.uuid, in: visibleRowOrder)
         }
         isListFocused = true
@@ -1221,7 +1366,7 @@ private struct DestinationTodoList: View {
     /// Shift-click: select from the anchor to this row.
     private func extendSelection(to todo: Todo) {
         focusedTodoID = nil
-        withAnimation(Theme.Animation.quick) {
+        withAnimation(Theme.Animation.rowExpand) {
             // A shift-click with nothing selected yet has no anchor of its own,
             // so the row the user was already reading becomes one. Without
             // this, the first Shift-click after arrowing down a list selects a
@@ -1236,7 +1381,7 @@ private struct DestinationTodoList: View {
 
     /// Leave multi-select: the Done button, and Escape on a Mac.
     private func endMultiSelect() {
-        withAnimation(Theme.Animation.quick) { multiSelection.clear() }
+        withAnimation(Theme.Animation.rowExpand) { multiSelection.clear() }
     }
 
     /// The selected to-dos, in the order they are drawn.
@@ -1303,7 +1448,7 @@ private struct DestinationTodoList: View {
             },
             onDelete: { requestBulkDelete() },
             onSelectAll: {
-                withAnimation(Theme.Animation.quick) {
+                withAnimation(Theme.Animation.rowExpand) {
                     multiSelection.selectAll(in: visibleRowOrder)
                 }
             },
@@ -1417,6 +1562,17 @@ private struct DestinationTodoList: View {
     /// Move the keyboard cursor, unless a text field wants the arrow key.
     private func moveCursor(_ direction: KeyboardCursor.Direction) -> KeyPress.Result {
         guard focusedTodoID == nil else { return .ignored }
+
+        // The arrows move one row's selection, so they put a multi-selection
+        // down first — otherwise the row they land on expands beside the
+        // picked rows and the list shows two selections at once. They carry on
+        // from the row last clicked, as in any Mac list; the cursor itself was
+        // put down when the selection began, and moving from nothing jumps to
+        // an end of the list.
+        if multiSelection.isActive {
+            if let anchor = multiSelection.anchor { cursor.select(anchor) }
+            endMultiSelect()
+        }
 
         var next = cursor
         guard next.move(direction, in: visibleRowOrder) else { return .ignored }
@@ -1542,7 +1698,7 @@ private struct DestinationTodoList: View {
         // to-dos, and a title still taking keystrokes underneath a bar offering
         // to delete nine of them is the wrong thing to leave on screen.
         focusedTodoID = nil
-        withAnimation(Theme.Animation.quick) {
+        withAnimation(Theme.Animation.rowExpand) {
             multiSelection.selectAll(in: order)
         }
     }
