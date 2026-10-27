@@ -25,6 +25,9 @@ struct GlanceEntry: TimelineEntry {
     /// can act on, by launching the app once.
     let isUnavailable: Bool
 
+    /// One arc per counted task, in its color, for the progress ring.
+    var segments: [ProgressSegment] = []
+
     /// Everything on the list is resolved. Distinct from an *empty* day: one
     /// has been finished, the other never had anything on it, and a ring that
     /// reads "full" is only earned by the first.
@@ -46,12 +49,27 @@ struct GlanceEntry: TimelineEntry {
     /// How many are still open.
     var remaining: Int { max(total - done, 0) }
 
+    /// What the ring draws: the tasks' own segments, or plain ones made from
+    /// the counts when an entry was built without them, so a preview or
+    /// placeholder still draws a ring that matches its numbers.
+    var ringSegments: [ProgressSegment] {
+        guard segments.count != total else { return segments }
+        return (0..<total).map { ProgressSegment(colorHex: nil, isDone: $0 < done) }
+    }
+
     static let placeholder = GlanceEntry(
         date: .now,
         done: 3,
         total: 5,
         next: .init(id: UUID(), title: "Standup", time: "9:30 AM", colorHex: nil),
-        isUnavailable: false
+        isUnavailable: false,
+        segments: [
+            .init(colorHex: "#0A84FF", isDone: true),
+            .init(colorHex: "#FF9F0A", isDone: true),
+            .init(colorHex: "#0A84FF", isDone: true),
+            .init(colorHex: "#32D74B", isDone: false),
+            .init(colorHex: "#FF9F0A", isDone: false),
+        ]
     )
 }
 
@@ -96,7 +114,8 @@ extension GlanceEntry {
                     colorHex: todo.resolvedColorHex
                 )
             },
-            isUnavailable: false
+            isUnavailable: false,
+            segments: ProgressSegment.segments(for: todos)
         )
     }
 

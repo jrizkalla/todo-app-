@@ -14,6 +14,10 @@ import WidgetKit
 /// `TodayWidget` at medium already is, and a second widget that is a worse copy
 /// of the first is not worth a home screen slot. One task, named clearly, is
 /// what this widget adds to the ring.
+///
+/// On the Lock Screen it comes in the two accessory shapes that can hold a
+/// ring: the circle, which is the ring and its count alone, and the rectangle,
+/// which adds the count in words and the next task beside it.
 struct ProgressWidget: Widget {
     static let kind = "TodayProgressWidget"
 
@@ -24,7 +28,17 @@ struct ProgressWidget: Widget {
         }
         .configurationDisplayName("Progress")
         .description("How much of today is done, and what's next.")
-        .supportedFamilies([.systemSmall, .systemMedium])
+        .supportedFamilies(Self.families)
+    }
+
+    /// The Lock Screen families exist only where there is a Lock Screen — see
+    /// `InlineNextWidget`.
+    private static var families: [WidgetFamily] {
+        #if os(macOS)
+        [.systemSmall, .systemMedium]
+        #else
+        [.systemSmall, .systemMedium, .accessoryCircular, .accessoryRectangular]
+        #endif
     }
 }
 
@@ -52,16 +66,32 @@ struct ProgressWidgetView: View {
     let entry: GlanceEntry
 
     @Environment(\.widgetFamily) private var family
+    @Environment(\.widgetRenderingMode) private var renderingMode
 
     var body: some View {
-        if entry.isUnavailable {
-            unavailable
-        } else if family == .systemMedium {
-            medium
-        } else {
-            small
+        switch family {
+        #if !os(macOS)
+        case .accessoryCircular:
+            circular
+        case .accessoryRectangular:
+            rectangular
+        #endif
+        default:
+            if entry.isUnavailable {
+                unavailable
+            } else if family == .systemMedium {
+                medium
+            } else {
+                small
+            }
         }
     }
+
+    /// Whether the system is about to throw the tasks' colors away — always on
+    /// the Lock Screen, and on a tinted home screen. The ring then draws in one
+    /// ink so done and remaining still differ by brightness, which is all that
+    /// survives.
+    private var monochrome: Bool { renderingMode != .fullColor }
 
     /// Small: the ring, and the word for what it is.
     private var small: some View {
@@ -72,7 +102,7 @@ struct ProgressWidgetView: View {
 
             HStack {
                 Spacer(minLength: 0)
-                ProgressRing(entry: entry, diameter: 74)
+                ProgressRing(entry: entry, diameter: 74, monochrome: monochrome)
                 Spacer(minLength: 0)
             }
 
@@ -97,7 +127,7 @@ struct ProgressWidgetView: View {
             header
 
             HStack(spacing: 14) {
-                ProgressRing(entry: entry, diameter: 62)
+                ProgressRing(entry: entry, diameter: 62, monochrome: monochrome)
 
                 VStack(alignment: .leading, spacing: 3) {
                     if let next = entry.next {
@@ -134,6 +164,69 @@ struct ProgressWidgetView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
+
+    #if !os(macOS)
+    /// Lock Screen circle: the ring and the count, on the system's own disc.
+    ///
+    /// Sized from the slot rather than fixed, since the circle's size varies
+    /// by device. The ring's stroke is centred on its frame, so the diameter
+    /// leaves room for the half that sits outside it.
+    private var circular: some View {
+        ZStack {
+            AccessoryWidgetBackground()
+
+            if entry.isUnavailable {
+                Image(systemName: "star")
+                    .font(.title3.weight(.semibold))
+            } else {
+                GeometryReader { proxy in
+                    let size = min(proxy.size.width, proxy.size.height)
+                    ProgressRing(entry: entry, diameter: size * 0.76, monochrome: monochrome)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+        }
+    }
+
+    /// Lock Screen rectangle: a small ring, the count in words, and the next
+    /// task — the medium widget's content at Lock Screen size.
+    ///
+    /// The ring carries no count of its own here. The line beside it already
+    /// says "3 of 5", and numbers small enough to fit inside a ring this size
+    /// would be too small to read.
+    private var rectangular: some View {
+        HStack(spacing: 8) {
+            if !entry.isUnavailable {
+                ProgressRing(entry: entry, diameter: 34, monochrome: monochrome, showsCount: false)
+                    .padding(3)
+            }
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(entry.isUnavailable ? "Today" : rectangularHeadline)
+                    .font(.headline)
+                    .widgetAccentable()
+
+                Text(rectangularDetail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var rectangularHeadline: String {
+        if entry.isEmpty { return "Today" }
+        return "\(entry.done) of \(entry.total) done"
+    }
+
+    /// The next task when there is one; otherwise what the ring means in words.
+    private var rectangularDetail: String {
+        if entry.isUnavailable { return "Open TODO to get started." }
+        guard let next = entry.next else { return caption }
+        return next.time.map { "\($0) · \(next.title)" } ?? next.title
+    }
+    #endif
 
     private var unavailable: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -174,41 +267,27 @@ struct ProgressWidgetView: View {
 
 /// The ring, with the count inside it.
 ///
-/// Drawn rather than taken from `Gauge` or `ProgressView` because the inside of
-/// the ring is the most valuable space in the widget — at small size it is the
-/// only place the actual numbers fit — and the stock styles fill it with their
-/// own label.
+/// The arcs are `TaskProgressRing`'s, shared with the summary's progress card;
+/// what this adds is the inside. A custom ring rather than `Gauge` or
+/// `ProgressView` because the inside of the ring is the most valuable space in
+/// the widget — at small size it is the only place the actual numbers fit —
+/// and the stock styles fill it with their own label.
 private struct ProgressRing: View {
     let entry: GlanceEntry
     let diameter: CGFloat
-
-    /// Proportioned to the ring so it reads the same at both sizes rather than
-    /// turning into a hairline in the small family and a band in the medium.
-    private var lineWidth: CGFloat { diameter * 0.12 }
+    var monochrome = false
+    /// Off where the count is already printed beside the ring, and the ring is
+    /// too small for numbers inside it to be legible.
+    var showsCount = true
 
     var body: some View {
-        ZStack {
-            Circle()
-                .stroke(.tint.opacity(0.2), lineWidth: lineWidth)
-
-            // An empty day draws no arc at all. A zero-length arc on a full
-            // track reads as "none of a lot done", which is the opposite of
-            // what an empty day means.
-            if !entry.isEmpty {
-                Circle()
-                    .trim(from: 0, to: entry.fraction)
-                    .stroke(
-                        .tint,
-                        style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
-                    )
-                    // From the top, clockwise — the direction a clock face and
-                    // every other progress ring on the device already run.
-                    .rotationEffect(.degrees(-90))
-            }
-
-            label
+        TaskProgressRing(
+            segments: entry.ringSegments,
+            diameter: diameter,
+            monochrome: monochrome
+        ) {
+            if showsCount || entry.isComplete { label }
         }
-        .frame(width: diameter, height: diameter)
         .accessibilityElement()
         .accessibilityLabel("Today's progress")
         .accessibilityValue(
@@ -266,4 +345,22 @@ private struct ProgressRing: View {
     )
     GlanceEntry(date: .now, done: 4, total: 4, next: nil, isUnavailable: false)
 }
+
+#if !os(macOS)
+#Preview("Progress circular", as: .accessoryCircular) {
+    ProgressWidget()
+} timeline: {
+    GlanceEntry.placeholder
+    GlanceEntry(date: .now, done: 5, total: 5, next: nil, isUnavailable: false)
+    GlanceEntry(date: .now, done: 0, total: 0, next: nil, isUnavailable: false)
+}
+
+#Preview("Progress rectangular", as: .accessoryRectangular) {
+    ProgressWidget()
+} timeline: {
+    GlanceEntry.placeholder
+    GlanceEntry(date: .now, done: 4, total: 4, next: nil, isUnavailable: false)
+    GlanceEntry(date: .now, done: 0, total: 0, next: nil, isUnavailable: false)
+}
+#endif
 #endif

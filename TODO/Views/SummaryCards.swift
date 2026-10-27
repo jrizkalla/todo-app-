@@ -202,6 +202,88 @@ struct WeatherSummaryCard: View {
     }
 }
 
+// MARK: Progress
+
+/// How much of today is done, as a ring of the day's tasks in their colors.
+///
+/// Runs its own query rather than taking the summary's: the summary fetches
+/// only unresolved work, and a fraction built from a list with the finished
+/// work taken out can only ever read zero done. The query is the Today list's
+/// own, with completed work admitted, finished the same way the progress
+/// widget's is — so the card and the home screen ring count the same day.
+struct TodayProgressCard: View {
+    @Query private var fetched: [Todo]
+    /// Tapping the card opens the Today list.
+    var onOpen: (() -> Void)?
+
+    /// `day` picks the Today the card measures. The caller passes the start of
+    /// the current day, so the query is rebuilt at midnight and not every time
+    /// the clock ticks.
+    init(day: Date, calendar: Calendar = .current, onOpen: (() -> Void)? = nil) {
+        _fetched = Query(
+            TodoQueries.todayDescriptor(calendar: calendar, now: day, includeResolved: true)
+        )
+        self.onOpen = onOpen
+    }
+
+    private var todos: [Todo] { TodoQueries.finish(fetched, for: .today) }
+
+    @ViewBuilder
+    var body: some View {
+        let segments = ProgressSegment.segments(for: todos)
+        let done = segments.filter(\.isDone).count
+
+        // A day with nothing on it has no progress to measure. The schedule and
+        // Any Time cards make the same call, and "All clear" covers the screen.
+        if !segments.isEmpty {
+            SummaryCard(title: "Progress", symbol: "chart.pie", action: onOpen) {
+                HStack(spacing: 16) {
+                    TaskProgressRing(segments: segments, diameter: 72) {
+                        center(done: done, total: segments.count)
+                    }
+                    // The ring's stroke is centred on its frame, so half of it
+                    // sits outside; this keeps it off the card's edge.
+                    .padding(5)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(done) of \(segments.count) done")
+                            .font(.system(size: 24, weight: .medium, design: .rounded))
+                        Text(caption(done: done, total: segments.count))
+                            .font(.callout)
+                            .foregroundStyle(.white.opacity(0.75))
+                    }
+
+                    Spacer(minLength: 0)
+                }
+            }
+            .animation(Theme.Animation.toggle, value: segments)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Today's progress")
+            .accessibilityValue("\(done) of \(segments.count) done")
+            .accessibilityAddTraits(onOpen == nil ? [] : .isButton)
+            .accessibilityAction { onOpen?() }
+        }
+    }
+
+    @ViewBuilder
+    private func center(done: Int, total: Int) -> some View {
+        if done == total {
+            // A finished day has earned something better than "100%".
+            Image(systemName: "checkmark")
+                .font(.system(size: 24, weight: .bold))
+        } else {
+            Text(Double(done) / Double(total), format: .percent.precision(.fractionLength(0)))
+                .font(.system(size: 17, weight: .semibold, design: .rounded))
+                .minimumScaleFactor(0.7)
+                .lineLimit(1)
+        }
+    }
+
+    private func caption(done: Int, total: Int) -> String {
+        done == total ? "Everything's done" : "\(total - done) to go"
+    }
+}
+
 // MARK: Inline calendar
 
 /// The next couple of hours, drawn as a miniature calendar.
@@ -692,6 +774,7 @@ struct AllClearCard: View {
         ScrollView {
             VStack(spacing: 14) {
                 WeatherSummaryCard(forecast: nil)
+                TodayProgressCard(day: Calendar.current.startOfDay(for: .now))
                 InlineCalendarCard(todos: [], events: [], defaultDuration: 15 * 60)
                 TodoListCard(todos: [])
                 AllClearCard()

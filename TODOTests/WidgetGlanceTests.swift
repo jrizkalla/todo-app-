@@ -170,4 +170,53 @@ struct WidgetGlanceTests {
         #expect(progress.total == 0)
         #expect(progress.done == 0)
     }
+
+    // MARK: Ring segments
+
+    /// One segment per counted task, so the ring's arcs and the "3 of 5" beside
+    /// it describe the same day — projects left out of both.
+    @Test func segmentsMatchTheProgressCount() throws {
+        let context = try makeContext()
+        let project = Todo(title: "Move house", isProject: true)
+        context.insert(project)
+        let a = untimed("A", in: context)
+        let b = untimed("B", in: context)
+        b.setState(.completed)
+
+        let todos = [project, a, b]
+        let segments = ProgressSegment.segments(for: todos)
+        let progress = TodoQueries.widgetProgress(todos)
+
+        #expect(segments.count == progress.total)
+        #expect(segments.filter(\.isDone).count == progress.done)
+    }
+
+    /// Finished work leads, so the bright part of the ring is one run from the
+    /// top however the list happens to be ordered.
+    @Test func segmentsPutFinishedWorkFirst() throws {
+        let context = try makeContext()
+        let a = untimed("A", in: context)
+        let b = untimed("B", in: context)
+        let c = untimed("C", in: context)
+        c.setState(.completed)
+
+        let segments = ProgressSegment.segments(for: [a, b, c])
+
+        #expect(segments.map(\.isDone) == [true, false, false])
+    }
+
+    /// Each segment carries its task's color, which is what lets the ring say
+    /// which project the remaining work belongs to.
+    @Test func segmentsCarryTheTaskColor() throws {
+        let context = try makeContext()
+        let project = Todo(title: "Errands", isProject: true)
+        project.colorHex = "#FF453A"
+        context.insert(project)
+        let task = untimed("Post office", in: context)
+        task.parent = project
+
+        let segments = ProgressSegment.segments(for: [task])
+
+        #expect(segments == [ProgressSegment(colorHex: "#FF453A", isDone: false)])
+    }
 }

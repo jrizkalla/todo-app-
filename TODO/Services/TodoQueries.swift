@@ -1904,8 +1904,16 @@ enum TodoQueries {
     /// and leaving it in the denominator would leave a day the user has
     /// finished with stuck short of full.
     static func widgetProgress(_ todos: [Todo]) -> (done: Int, total: Int) {
-        let counted = todos.filter { !$0.isProject }
+        let counted = progressCounted(todos)
         return (counted.filter(\.state.isResolved).count, counted.count)
+    }
+
+    /// The rows `widgetProgress` counts: projects are containers, not work.
+    ///
+    /// Its own function so the progress ring's segments come from the same
+    /// rule as the count printed beside them. See `ProgressSegment.segments`.
+    static func progressCounted(_ todos: [Todo]) -> [Todo] {
+        todos.filter { !$0.isProject }
     }
 
     private static func sortByDateThenOrder(_ a: Todo, _ b: Todo) -> Bool {

@@ -71,6 +71,7 @@
 				Support/AppURL.swift,
 				Support/StringExtensions.swift,
 				Support/Theme.swift,
+				Views/TaskProgressRing.swift,
 				Views/TodoCheckbox.swift,
 			);
 			target = AA0000000000000000000010 /* TodayWidgetExtension */;

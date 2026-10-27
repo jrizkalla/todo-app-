@@ -43,7 +43,8 @@ struct AISummaryView : View {
 
     /// Tapping the schedule card. The Today tab wires this to the calendar.
     var onOpenSchedule: (() -> Void)?
-    /// Tapping the Any Time card. The Today tab wires this to the Today list.
+    /// Tapping the Progress or Any Time card. The Today tab wires this to the
+    /// Today list.
     var onOpenAnyTime: (() -> Void)?
     
     var timeOfDay: String {
@@ -177,6 +178,13 @@ struct AISummaryView : View {
             let hasAnyTime = TodoListCard.hasContent(todos: todos)
 
             VStack(spacing: 14) {
+                // Leads the day's cards: how far in, before what is left.
+                TodayProgressCard(
+                    day: settings.calendar.startOfDay(for: context.date),
+                    calendar: settings.calendar,
+                    onOpen: onOpenAnyTime
+                )
+
                 if hasSchedule || hasAnyTime {
                     if hasSchedule { schedule }
                     if hasAnyTime { TodoListCard(todos: todos, onOpen: onOpenAnyTime) }
