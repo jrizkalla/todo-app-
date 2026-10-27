@@ -28,16 +28,25 @@ extension ProgressSegment {
     }
 }
 
-/// A ring split into one arc per task: finished work in its own color, what is
-/// left in a darkened version of the same.
+/// A continuous ring colored by the day's tasks: finished work as one bright
+/// sweep in the tasks' own colors, what is left in darkened versions of the
+/// same underneath it.
 ///
 /// Shared by the summary's progress card and the progress widget, so the two
 /// draw the same day the same way.
 ///
-/// The remaining arcs keep their hue rather than turning gray because the
+/// Each task owns an equal slice of the circle, and its color sits at the
+/// middle of that slice with the gradient blending into its neighbors — so
+/// the ring reads as one smooth stroke rather than a row of tiles, while the
+/// colors still say whose work is done and whose is left. The finished sweep
+/// is drawn as its own arc with round caps on top of the remaining track,
+/// which keeps the line between done and not done crisp however the colors
+/// on either side of it blend.
+///
+/// The remaining track keeps its hues rather than turning gray because the
 /// colors are the information — "the red project still has three to go" —
-/// and only their brightness says done or not. Darkened rather than faded:
-/// a faded arc picks up whatever is behind it, which on the summary's photo
+/// and only brightness says done or not. Darkened rather than faded: a faded
+/// track picks up whatever is behind it, which on the summary's photo
 /// backdrop is a different color on every background.
 struct TaskProgressRing<Label: View>: View {
     let segments: [ProgressSegment]
@@ -50,24 +59,38 @@ struct TaskProgressRing<Label: View>: View {
 
     /// Proportioned to the ring so it reads the same at every size rather than
     /// turning into a hairline when small and a band when large.
-    private var lineWidth: CGFloat { diameter * 0.12 }
+    private var lineWidth: CGFloat { diameter * 0.1 }
+
+    private var fraction: Double {
+        segments.isEmpty ? 0 : Double(segments.filter(\.isDone).count) / Double(segments.count)
+    }
 
     var body: some View {
         ZStack {
-            // An empty day draws the track alone. A ring of zero arcs is the
-            // honest picture of "nothing scheduled"; a full ring of remaining
-            // work would claim a day that is not there.
+            // An empty day draws the track alone, in neutral. A colored track
+            // would claim a day that is not there.
             if segments.isEmpty {
                 Circle()
-                    .stroke(trackColor, lineWidth: lineWidth)
+                    .stroke(neutralTrack, lineWidth: lineWidth)
             } else {
-                ForEach(Array(arcs.enumerated()), id: \.offset) { _, arc in
+                Group {
                     Circle()
-                        .trim(from: arc.start, to: arc.end)
-                        .stroke(arc.color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .butt))
+                        .stroke(style(done: false), lineWidth: lineWidth)
+
+                    // No arc at zero: a round cap alone would draw a dot at
+                    // the top that reads as one task finished.
+                    if fraction > 0 {
+                        Circle()
+                            .trim(from: 0, to: fraction)
+                            .stroke(
+                                style(done: true),
+                                style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
+                            )
+                    }
                 }
                 // From the top, clockwise — the direction a clock face and
-                // every other progress ring on the device already run.
+                // every other progress ring on the device already run. The
+                // gradients are laid out from 3 o'clock and turn with it.
                 .rotationEffect(.degrees(-90))
             }
 
@@ -76,46 +99,54 @@ struct TaskProgressRing<Label: View>: View {
         .frame(width: diameter, height: diameter)
     }
 
-    private struct Arc {
-        let start: Double
-        let end: Double
-        let color: Color
-    }
-
-    /// Each segment's slice of the circle, with a gap cut between neighbors.
+    /// The finished sweep or the remaining track, as one gradient around the
+    /// circle.
     ///
-    /// The gap is a fixed length of stroke, so it looks the same at every ring
-    /// size, but never more than a third of a slice: a busy day with dozens of
-    /// tasks would otherwise be more gap than ring.
-    private var arcs: [Arc] {
-        let count = segments.count
-        let share = 1 / Double(count)
-        let gap = count > 1
-            ? min(Double(lineWidth * 0.4 + 1) / (Double.pi * Double(diameter)), share / 3)
-            : 0
-
-        return segments.enumerated().map { index, segment in
-            Arc(
-                start: Double(index) * share + gap / 2,
-                end: Double(index + 1) * share - gap / 2,
-                color: color(for: segment)
-            )
-        }
-    }
-
-    private func color(for segment: ProgressSegment) -> Color {
+    /// The track carries every task's muted color, done ones included: the
+    /// part under the finished sweep is hidden anyway, and leaving it in keeps
+    /// the blend running the full way round instead of jumping where the
+    /// sweep happens to end. Both gradients finish on the color they started
+    /// with, so there is no seam at the top where the circle closes.
+    private func style(done: Bool) -> AnyShapeStyle {
         if monochrome {
-            return segment.isDone ? .primary : .primary.opacity(0.25)
+            return AnyShapeStyle(done ? Color.primary : Color.primary.opacity(0.25))
         }
 
-        let base = segment.colorHex.map(Color.init(hex:)) ?? Theme.Palette.accent
-        // Mixed toward near-black rather than plain black, so the hue is
-        // dimmed *and* desaturated: muted enough that finished work is the
-        // obvious bright run, but still recognizably the same project.
-        return segment.isDone ? base : base.mix(with: Color(white: 0.12), by: 0.7)
+        let share = 1 / Double(segments.count)
+        let slices = segments.enumerated().filter { !done || $0.element.isDone }
+        guard let first = slices.first else { return AnyShapeStyle(neutralTrack) }
+
+        let color = { (segment: ProgressSegment) in done ? bright(segment) : muted(segment) }
+        let end = done ? fraction : 1
+        let stops = [Gradient.Stop(color: color(first.element), location: 0)]
+            + slices.map { index, segment in
+                .init(color: color(segment), location: (Double(index) + 0.5) * share)
+            }
+            + [.init(color: done && end < 1 ? color(slices.last!.element) : color(first.element),
+                     location: end)]
+
+        return AnyShapeStyle(
+            AngularGradient(
+                stops: stops,
+                center: .center,
+                startAngle: .degrees(0),
+                endAngle: .degrees(360)
+            )
+        )
     }
 
-    private var trackColor: Color {
+    private func bright(_ segment: ProgressSegment) -> Color {
+        segment.colorHex.map(Color.init(hex:)) ?? Theme.Palette.accent
+    }
+
+    /// Mixed toward near-black rather than plain black, so the hue is dimmed
+    /// *and* desaturated: muted enough that finished work is the obvious
+    /// bright sweep, but still recognizably the same project.
+    private func muted(_ segment: ProgressSegment) -> Color {
+        bright(segment).mix(with: Color(white: 0.12), by: 0.7)
+    }
+
+    private var neutralTrack: Color {
         monochrome ? .primary.opacity(0.2) : .secondary.opacity(0.3)
     }
 }
