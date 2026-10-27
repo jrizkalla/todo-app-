@@ -77,15 +77,18 @@ struct TaskProgressRing<Label: View>: View {
                     Circle()
                         .stroke(style(done: false), lineWidth: lineWidth)
 
-                    // No arc at zero: a round cap alone would draw a dot at
-                    // the top that reads as one task finished.
+                    // No arc at zero: a cap alone would draw a dot at the top
+                    // that reads as one task finished.
                     if fraction > 0 {
                         Circle()
                             .trim(from: 0, to: fraction)
-                            .stroke(
-                                style(done: true),
-                                style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
-                            )
+                            .stroke(style(done: true), lineWidth: lineWidth)
+
+                        // A full ring has no ends to round.
+                        if fraction < 1 {
+                            cap(at: 0, color: capColor(\.first))
+                            cap(at: fraction, color: capColor(\.last))
+                        }
                     }
                 }
                 // From the top, clockwise — the direction a clock face and
@@ -99,14 +102,41 @@ struct TaskProgressRing<Label: View>: View {
         .frame(width: diameter, height: diameter)
     }
 
+    /// A round end for the finished sweep, drawn as a dot rather than with
+    /// the stroke's `.round` cap.
+    ///
+    /// A stroke's cap reaches back past where the arc starts, and at the top
+    /// that is the far end of the angular gradient — so the sweep's first
+    /// task wore its last task's color as a blob at 12 o'clock. A dot takes
+    /// exactly the color it is given. Placed by rotation rather than offset so
+    /// that when the sweep grows, the end slides along the circle instead of
+    /// cutting across it.
+    private func cap(at location: Double, color: Color) -> some View {
+        Circle()
+            .fill(color)
+            .frame(width: lineWidth, height: lineWidth)
+            .offset(x: diameter / 2)
+            .rotationEffect(.degrees(location * 360))
+    }
+
+    private func capColor(_ end: KeyPath<[ProgressSegment], ProgressSegment?>) -> Color {
+        if monochrome { return .primary }
+        return segments.filter(\.isDone)[keyPath: end].map(bright) ?? neutralTrack
+    }
+
     /// The finished sweep or the remaining track, as one gradient around the
     /// circle.
     ///
     /// The track carries every task's muted color, done ones included: the
     /// part under the finished sweep is hidden anyway, and leaving it in keeps
     /// the blend running the full way round instead of jumping where the
-    /// sweep happens to end. Both gradients finish on the color they started
-    /// with, so there is no seam at the top where the circle closes.
+    /// sweep happens to end.
+    ///
+    /// Where the circle closes at the top, each gradient blends back into its
+    /// first color only when that join is on show — the track on a day with
+    /// nothing done, the sweep on a day with everything done. Otherwise the
+    /// sweep's start covers the join, and blending there would only smear a
+    /// finished task's muted color into the last stretch of remaining work.
     private func style(done: Bool) -> AnyShapeStyle {
         if monochrome {
             return AnyShapeStyle(done ? Color.primary : Color.primary.opacity(0.25))
@@ -122,7 +152,7 @@ struct TaskProgressRing<Label: View>: View {
             + slices.map { index, segment in
                 .init(color: color(segment), location: (Double(index) + 0.5) * share)
             }
-            + [.init(color: done && end < 1 ? color(slices.last!.element) : color(first.element),
+            + [.init(color: wraps(done: done) ? color(first.element) : color(slices.last!.element),
                      location: end)]
 
         return AnyShapeStyle(
@@ -133,6 +163,10 @@ struct TaskProgressRing<Label: View>: View {
                 endAngle: .degrees(360)
             )
         )
+    }
+
+    private func wraps(done: Bool) -> Bool {
+        done ? fraction == 1 : fraction == 0
     }
 
     private func bright(_ segment: ProgressSegment) -> Color {
