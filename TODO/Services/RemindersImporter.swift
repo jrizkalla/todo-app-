@@ -39,6 +39,9 @@ final class RemindersImporter {
     struct ImportResult {
         var imported: Int = 0
         var failedDeletions: Int = 0
+        /// The to-dos the import created, in import order, so the Inbox can
+        /// hold them on screen — see `InboxImportHold`.
+        var importedIDs: [UUID] = []
     }
 
     // MARK: Access
@@ -134,11 +137,13 @@ final class RemindersImporter {
     ///
     /// The todo is saved before the source is touched, so a failure can leave a
     /// duplicate but never a loss.
+    ///
+    /// - Returns: The new to-do's `uuid`, or `nil` when nothing was imported.
     @discardableResult
-    func importReminder(id: String, into context: ModelContext) -> Bool {
+    func importReminder(id: String, into context: ModelContext) -> UUID? {
         guard hasAccess,
               let ekReminder = eventStore.calendarItem(withIdentifier: id) as? EKReminder
-        else { return false }
+        else { return nil }
 
         let todo = makeTodo(from: ekReminder)
         context.insert(todo)
@@ -148,7 +153,7 @@ final class RemindersImporter {
         } catch {
             AppLog.importer.error("Import save failed, keeping source reminder: \(error, privacy: .public)")
             context.delete(todo)
-            return false
+            return nil
         }
 
         // Only now that the copy is durable does the original go.
@@ -159,7 +164,7 @@ final class RemindersImporter {
         }
 
         pending.removeAll { $0.id == id }
-        return true
+        return todo.uuid
     }
 
     /// Import everything currently pending.
@@ -168,8 +173,9 @@ final class RemindersImporter {
         var result = ImportResult()
 
         for reminder in pending {
-            if importReminder(id: reminder.id, into: context) {
+            if let imported = importReminder(id: reminder.id, into: context) {
                 result.imported += 1
+                result.importedIDs.append(imported)
             } else {
                 result.failedDeletions += 1
             }

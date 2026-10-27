@@ -50,6 +50,14 @@ struct TodoListView: View {
     /// The same, for overdue work. See `AppSettings.showOverdue`.
     @State private var showOverdueOverride: Bool?
 
+    /// What the Inbox has just imported, kept on screen until the user leaves.
+    ///
+    /// Held here rather than in the list below because the list is rebuilt
+    /// whenever its query changes, and flipping "show completed" mid-triage is
+    /// not leaving the Inbox. Released wherever this view stops showing the
+    /// Inbox: another destination, or another tab. See `InboxImportHold`.
+    @State private var importHold = InboxImportHold()
+
     private var includeResolved: Bool {
         showResolvedOverride ?? settings.showResolved
     }
@@ -68,6 +76,7 @@ struct TodoListView: View {
             includeOverdue: includeOverdue,
             showResolvedOverride: $showResolvedOverride,
             showOverdueOverride: $showOverdueOverride,
+            importHold: $importHold,
             selectedTodo: $selectedTodo,
             createRequest: createRequest,
             capturedTodo: capturedTodo,
@@ -87,6 +96,12 @@ struct TodoListView: View {
         .onChange(of: destination) { _, _ in
             showResolvedOverride = nil
             showOverdueOverride = nil
+            importHold.release()
+        }
+        // A tab's list stays alive behind the others, so switching tabs does
+        // not change the destination; it is still leaving the Inbox.
+        .onChange(of: isShowing) { _, showing in
+            if !showing { importHold.release() }
         }
     }
 
@@ -126,6 +141,10 @@ private struct DestinationTodoList: View {
     /// The same, for work dated before today.
     let includeOverdue: Bool
     @Binding var showOverdueOverride: Bool?
+
+    /// Imported rows held on screen for this visit. See
+    /// `TodoListView.importHold`.
+    @Binding var importHold: InboxImportHold
 
     @Environment(\.modelContext) private var context
     @Environment(AppSettings.self) private var settings
@@ -188,6 +207,7 @@ private struct DestinationTodoList: View {
         includeOverdue: Bool = true,
         showResolvedOverride: Binding<Bool?> = .constant(nil),
         showOverdueOverride: Binding<Bool?> = .constant(nil),
+        importHold: Binding<InboxImportHold> = .constant(InboxImportHold()),
         selectedTodo: Binding<Todo?>,
         createRequest: Binding<Int>? = nil,
         capturedTodo: Binding<UUID?>? = nil,
@@ -199,6 +219,7 @@ private struct DestinationTodoList: View {
         self.includeOverdue = includeOverdue
         self._showResolvedOverride = showResolvedOverride
         self._showOverdueOverride = showOverdueOverride
+        self._importHold = importHold
         self._selectedTodo = selectedTodo
         self.createRequest = createRequest
         self.capturedTodo = capturedTodo
@@ -765,7 +786,9 @@ private struct DestinationTodoList: View {
                         ForEach(importer.pending) { reminder in
                             PendingReminderRow(reminder: reminder) {
                                 withAnimation(Theme.Animation.listChange) {
-                                    _ = importer.importReminder(id: reminder.id, into: context)
+                                    if let imported = importer.importReminder(id: reminder.id, into: context) {
+                                        importHold.hold([imported])
+                                    }
                                 }
                             }
                             .listRowInsets(EdgeInsets())
@@ -774,7 +797,7 @@ private struct DestinationTodoList: View {
                     } header: {
                         PendingRemindersHeader(count: importer.pending.count) {
                             withAnimation(Theme.Animation.listChange) {
-                                _ = importer.importAll(into: context)
+                                importHold.hold(importer.importAll(into: context).importedIDs)
                             }
                         }
                     }
@@ -2066,10 +2089,12 @@ private struct DestinationTodoList: View {
         // Keeps the focused row on screen even once it stops matching this list
         // — accepting "Schedule tomorrow" in Today would otherwise yank the row
         // out from under the cursor mid-word — without duplicating a focused
-        // subtask that is already drawn nested under its parent.
+        // subtask that is already drawn nested under its parent. Rows the Inbox
+        // just imported are kept the same way, until the user leaves.
         return ListRowComposition.rows(
             filtered: filteredTodos,
             focused: focusedTodo,
+            held: importHold.todos(for: destination, in: context),
             destination: destination,
             isSearching: isSearching
         )
