@@ -73,10 +73,16 @@ struct RootView: View {
     /// button from the corner the action bar needs.
     @State private var multiSelect = MultiSelectPresence.shared
 
+    /// The count `tab` watches.
+    ///
+    /// Keyed by `tab`, never by the tab on screen: reading the current tab
+    /// would hand every tab the same number, which then changes under all of
+    /// them on a tab switch — and each calendar answers a change by creating a
+    /// block.
     private func createCount(for tab: AppTab) -> Binding<Int> {
         Binding(
-            get: { createRequests[windowState.tab] ?? 0 },
-            set: { createRequests[windowState.tab] = $0 }
+            get: { createRequests[tab] ?? 0 },
+            set: { createRequests[tab] = $0 }
         )
     }
 
