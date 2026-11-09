@@ -444,7 +444,7 @@ struct TodoDropActionTests {
         let encoded = try JSONEncoder().encode(TodoTransfer(uuid: todo.uuid))
         let decoded = try JSONDecoder().decode(TodoTransfer.self, from: encoded)
 
-        #expect(decoded.uuid == todo.uuid)
+        #expect(decoded.uuids == [todo.uuid])
     }
 
     /// A to-do dragged out of one window is found and moved by another.
@@ -466,9 +466,10 @@ struct TodoDropActionTests {
         // The window it was dropped on, with a context of its own.
         let destination = ModelContext(container)
         let transfer = TodoTransfer(uuid: todo.uuid)
+        let uuid = try #require(transfer.uuids.first)
 
         let received = try #require(
-            TodoQueries.todo(uuid: transfer.uuid, in: destination)
+            TodoQueries.todo(uuid: uuid, in: destination)
         )
         // Genuinely the other window's copy, not the object dragged.
         #expect(received !== todo)
@@ -488,6 +489,57 @@ struct TodoDropActionTests {
     @Test func aTransferForAMissingTodoResolvesToNothing() throws {
         let context = try makeContext()
         #expect(TodoQueries.todo(uuid: UUID(), in: context) == nil)
+    }
+
+    // MARK: Several at once
+
+    /// A multi-selection dragged together crosses as one payload, in order.
+    @Test func aGroupTransferSurvivesEncoding() throws {
+        let ids = [UUID(), UUID(), UUID()]
+        let encoded = try JSONEncoder().encode(TodoTransfer(uuids: ids))
+        let decoded = try JSONDecoder().decode(TodoTransfer.self, from: encoded)
+
+        #expect(decoded.uuids == ids)
+    }
+
+    /// Dropping a selection files every to-do in it, and one Cmd+Z puts them
+    /// all back — the same promise the multi-select bar makes.
+    @Test func droppingSeveralMovesThemAllAsOneUndo() throws {
+        let context = try makeContext()
+        let store = TodoStore(context: context)
+        let space = store.createSpace(name: "Work")
+        let todos = [Todo(title: "A"), Todo(title: "B"), Todo(title: "C")]
+        todos.forEach(context.insert)
+        UndoStack.shared.reset()
+        defer { UndoStack.shared.reset() }
+
+        let applied = TodoDropAction.apply(.space(space.uuid), to: todos, store: store)
+
+        #expect(applied)
+        #expect(todos.allSatisfy { $0.space?.uuid == space.uuid })
+        #expect(UndoStack.shared.undoable.count == 1)
+
+        UndoStack.shared.undo(in: context)
+        #expect(todos.allSatisfy { $0.space == nil })
+    }
+
+    /// A group dropped onto one of its own members files the rest into it and
+    /// leaves that one where it was, rather than refusing the whole drop.
+    @Test func droppingAGroupOntoAMemberProjectMovesTheOthers() throws {
+        let context = try makeContext()
+        let store = TodoStore(context: context)
+        let project = Todo(title: "Project")
+        let other = Todo(title: "Task")
+        context.insert(project)
+        context.insert(other)
+
+        let applied = TodoDropAction.apply(
+            .project(project.uuid), to: [project, other], store: store
+        )
+
+        #expect(applied)
+        #expect(other.parent?.uuid == project.uuid)
+        #expect(project.parent == nil)
     }
 }
 

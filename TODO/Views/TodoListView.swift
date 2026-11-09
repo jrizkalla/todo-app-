@@ -758,6 +758,9 @@ private struct DestinationTodoList: View {
     @ViewBuilder
     private func rows(_ sections: [ListSection], visibleTodos: [Todo]) -> some View {
         let marks = selectionMarks(in: sections)
+        // Resolved once here rather than per row: it is what a drag starting
+        // on any selected row carries.
+        let selected = selectedTodos(in: visibleTodos)
         if visibleTodos.isEmpty && isSearching {
             SearchEmptyState(query: searchText, scopeDescription: searchScopeDescription)
         } else if visibleTodos.isEmpty && !showsPendingReminders {
@@ -806,7 +809,7 @@ private struct DestinationTodoList: View {
                 ForEach(sections) { section in
                     if let title = section.title {
                         Section {
-                            ForEach(section.todos) { todo in todoRow(todo, marks: marks) }
+                            ForEach(section.todos) { todo in todoRow(todo, marks: marks, selected: selected) }
                         } header: {
                             ListSectionHeader(
                                 title: title,
@@ -816,7 +819,7 @@ private struct DestinationTodoList: View {
                             )
                         }
                     } else {
-                        ForEach(section.todos) { todo in todoRow(todo, marks: marks) }
+                        ForEach(section.todos) { todo in todoRow(todo, marks: marks, selected: selected) }
                     }
                 }
                 // No `onMove`. It is SwiftUI's own reordering gesture, and on
@@ -860,7 +863,7 @@ private struct DestinationTodoList: View {
 
     /// One top-level row, with its nested subtasks and swipe actions.
     @ViewBuilder
-    private func todoRow(_ todo: Todo, marks: [UUID: SelectionMark]) -> some View {
+    private func todoRow(_ todo: Todo, marks: [UUID: SelectionMark], selected: [Todo]) -> some View {
         let subtasks = nestedSubtasks(of: todo)
         VStack(spacing: 0) {
             TodoRow(
@@ -908,8 +911,9 @@ private struct DestinationTodoList: View {
             // to a space or project in the sidebar, or onto the
             // calendar. Suppressed while the row's title has the
             // caret, where a press belongs to the text field —
-            // see `TodoDraggableModifier`.
-            .todoDraggable(todo, isEnabled: focusedTodoID != todo.uuid)
+            // see `TodoDraggableModifier`. A selected row lifts
+            // the whole selection with it.
+            .todoDraggable(todo, group: selected, isEnabled: focusedTodoID != todo.uuid)
             // On macOS the editor opens as a popover pointing at
             // this row; on iOS this is a no-op and the detail page
             // is pushed instead.
@@ -958,7 +962,7 @@ private struct DestinationTodoList: View {
                 // parent — the drop destinations already detach it,
                 // so this is the gesture for promoting work out of
                 // a project as well as for scheduling it.
-                .todoDraggable(subtask, isEnabled: focusedTodoID != subtask.uuid)
+                .todoDraggable(subtask, group: selected, isEnabled: focusedTodoID != subtask.uuid)
                 .todoDetailPopover(for: subtask, selection: $selectedTodo)
             }
         }

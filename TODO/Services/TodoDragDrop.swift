@@ -11,8 +11,21 @@ import UniformTypeIdentifiers
 /// Registered under its own content type rather than as plain text so a drag
 /// from the Inbox is not accepted by every text field in the app, and so a
 /// stray string dragged in from outside is not mistaken for a to-do.
+///
+/// Carries every to-do in flight, not one: dragging a row that is part of a
+/// multi-selection lifts the whole selection. One payload holding them all
+/// rather than one item per to-do, because `draggable` vends exactly one item
+/// — and a single drop then lands them as one undoable move.
 struct TodoTransfer: Codable, Transferable {
-    let uuid: UUID
+    let uuids: [UUID]
+
+    init(uuids: [UUID]) {
+        self.uuids = uuids
+    }
+
+    init(uuid: UUID) {
+        self.init(uuids: [uuid])
+    }
 
     static var transferRepresentation: some TransferRepresentation {
         CodableRepresentation(contentType: .todoItem)
@@ -101,6 +114,35 @@ enum TodoDropAction {
         var moved = false
         store.recordingUndo(dropName(for: destination), on: todo) {
             moved = applyMove(destination, to: todo, store: store, calendar: calendar, now: now)
+        }
+        return moved
+    }
+
+    /// File several to-dos dropped together, as one undoable action.
+    ///
+    /// A multi-selection dragged as one gesture should come back with one
+    /// Cmd+Z, the same promise the multi-select bar's verbs make — see
+    /// `TodoStore+Bulk`.
+    ///
+    /// - Returns: `true` when at least one of them moved.
+    @discardableResult
+    static func apply(
+        _ destination: ListDestination,
+        to todos: [Todo],
+        store: TodoStore,
+        calendar: Calendar = .current,
+        now: Date = Date()
+    ) -> Bool {
+        if todos.count == 1, let todo = todos.first {
+            return apply(destination, to: todo, store: store, calendar: calendar, now: now)
+        }
+        guard !todos.isEmpty else { return false }
+
+        var moved = false
+        store.recordingUndo(dropName(for: destination), on: todos) {
+            for todo in todos where applyMove(destination, to: todo, store: store, calendar: calendar, now: now) {
+                moved = true
+            }
         }
         return moved
     }
@@ -276,11 +318,15 @@ extension View {
 
     /// Make a to-do draggable to another list or onto the calendar.
     ///
+    /// `group` is everything the drag carries when it starts on this row —
+    /// the whole selection when the row is part of one. Left empty, the row
+    /// lifts on its own.
+    ///
     /// `isEnabled` must never add or remove `draggable` itself — see
     /// `TodoDraggableModifier` for why, and for what suppresses the drag
     /// instead.
-    func todoDraggable(_ todo: Todo, isEnabled: Bool = true) -> some View {
-        modifier(TodoDraggableModifier(todo: todo, isEnabled: isEnabled))
+    func todoDraggable(_ todo: Todo, group: [Todo] = [], isEnabled: Bool = true) -> some View {
+        modifier(TodoDraggableModifier(todo: todo, group: group, isEnabled: isEnabled))
     }
 }
 
@@ -348,7 +394,17 @@ enum DragPreviewSize {
 
 private struct TodoDraggableModifier: ViewModifier {
     let todo: Todo
+    let group: [Todo]
     let isEnabled: Bool
+
+    /// What the drag carries: the group, or just this row when there is none.
+    ///
+    /// The group is only honoured when it contains this row. Dragging a row
+    /// that is not part of the selection moves that row alone, as it does in
+    /// Finder — the selection is about other rows.
+    private var payload: [Todo] {
+        group.contains { $0.uuid == todo.uuid } ? group : [todo]
+    }
 
     /// The on-screen size of the row this modifier is attached to, handed to
     /// the preview so the thing that lifts off matches the thing it lifted
@@ -358,7 +414,10 @@ private struct TodoDraggableModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .draggable(TodoTransfer(uuid: todo.uuid)) {
+            // A different payload is a different value, not a different view
+            // type, so the selection changing under a row does not disturb
+            // its identity — see the note above this type.
+            .draggable(TodoTransfer(uuids: payload.map(\.uuid))) {
                 // Recorded as the preview is built, because that is the one
                 // place the lifting row identifies itself. Deliberately *not* a
                 // gesture of its own: this row's press handling is load-bearing
@@ -368,7 +427,7 @@ private struct TodoDraggableModifier: ViewModifier {
                 // SwiftUI may build the preview more than once; writing the
                 // same value again is harmless. It is the drop targets that
                 // clear the record, so a stale one cannot outlive a drag.
-                TodoDragPreview(todo: todo, rowSize: rowSize)
+                TodoDragPreview(todo: todo, rowSize: rowSize, count: payload.count)
                     .onAppear { ActiveDrag.shared.begin(todo) }
             }
             // Measured *outside* the drag modifier, not between it and the
@@ -409,6 +468,9 @@ struct TodoDragPreview: View {
     let todo: Todo
     /// The measured row, or `nil` before the first layout pass has reported it.
     let rowSize: CGSize?
+    /// How many to-dos the drag carries. Above one, a badge says so — the
+    /// preview only draws the row the drag started on.
+    var count: Int = 1
 
     var body: some View {
         let size = DragPreviewSize.forRow(measuring: rowSize)
@@ -481,6 +543,21 @@ struct TodoDragPreview: View {
         // drawn above to the card's own bounds and erase it. The content is
         // inset by the padding and truncates on its own, so there is nothing
         // to clip.
+        //
+        // An overlay so the badge takes no part in layout: the preview stays
+        // the size of the row it lifted from however many it carries.
+        .overlay(alignment: .topTrailing) {
+            if count > 1 {
+                Text("\(count)")
+                    .font(.caption.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Color.accentColor))
+                    .offset(x: 6, y: -6)
+            }
+        }
     }
 
     private var previewShape: RoundedRectangle {
@@ -517,10 +594,7 @@ private struct TodoDropTargetModifier: ViewModifier {
             // That is the same hazard the note on `TodoDraggableModifier`
             // describes, and a drop target is just as vulnerable to it.
             .dropDestination(for: TodoTransfer.self) { items, _ in
-                var handled = false
-                for item in items where handleTransfer(item) {
-                    handled = true
-                }
+                let handled = handleTransfer(items)
                 // The drag is over however it was handled, so the record of
                 // what was being dragged goes with it — see `ActiveDrag`.
                 ActiveDrag.shared.end()
@@ -531,12 +605,14 @@ private struct TodoDropTargetModifier: ViewModifier {
             }
     }
 
-    /// Apply one transfer, and say whether anything moved.
-    private func handleTransfer(_ item: TodoTransfer) -> Bool {
-        // The transfer carries a `uuid`, so the dragged row is a point fetch
+    /// Apply the dropped transfers, and say whether anything moved.
+    private func handleTransfer(_ items: [TodoTransfer]) -> Bool {
+        // The transfer carries uuids, so each dragged row is a point fetch
         // rather than a scan of every to-do on screen.
-        guard let todo = TodoQueries.todo(uuid: item.uuid, in: store.context) else { return false }
-        return TodoDropAction.apply(destination, to: todo, store: store)
+        let todos = items.flatMap(\.uuids).compactMap {
+            TodoQueries.todo(uuid: $0, in: store.context)
+        }
+        return TodoDropAction.apply(destination, to: todos, store: store)
     }
 }
 

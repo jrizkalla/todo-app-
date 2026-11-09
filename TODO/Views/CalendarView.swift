@@ -1011,19 +1011,23 @@ private struct RangedCalendarView: View {
                     // nothing in it, so the row's own minimum height stands in.
                     .contentShape(Rectangle())
                     .dropDestination(for: TodoTransfer.self) { items, _ in
-                        let dropped = items.compactMap { item in
-                            TodoQueries.todo(uuid: item.uuid, in: context)
+                        let dropped = items.flatMap(\.uuids).compactMap {
+                            TodoQueries.todo(uuid: $0, in: context)
                         }
                         guard !dropped.isEmpty else { return false }
 
-                        for todo in dropped {
-                            store.update(todo) {
-                                $0.assignedDate = calendar.startOfDay(for: day)
-                                $0.assignedHasTime = false
-                                // Dropping onto a day is the user naming one,
-                                // which retires the week they had planned it
-                                // for — see `Todo.scheduleForWeek`.
-                                $0.clearWeekSchedule()
+                        // One undo for the whole drop, however many a
+                        // multi-selection carried in.
+                        store.recordingUndo("Schedule", on: dropped) {
+                            for todo in dropped {
+                                store.update(todo) {
+                                    $0.assignedDate = calendar.startOfDay(for: day)
+                                    $0.assignedHasTime = false
+                                    // Dropping onto a day is the user naming one,
+                                    // which retires the week they had planned it
+                                    // for — see `Todo.scheduleForWeek`.
+                                    $0.clearWeekSchedule()
+                                }
                             }
                         }
                         return true
@@ -1295,13 +1299,18 @@ private struct RangedCalendarView: View {
         // from the row above, or something dragged in from the Inbox or a list
         // — scheduling each for the time it was dropped at.
         .dropDestination(for: TodoTransfer.self) { items, location in
-            let dropped = items.compactMap { item in
-                TodoQueries.todo(uuid: item.uuid, in: context)
+            let dropped = items.flatMap(\.uuids).compactMap {
+                TodoQueries.todo(uuid: $0, in: context)
             }
             guard !dropped.isEmpty else { return false }
 
-            for todo in dropped {
-                schedule(todo, at: location.y, on: day)
+            // Each `schedule` records its own undo; inside this one they are
+            // silenced, so a multi-selection dropped together comes back with
+            // one Cmd+Z.
+            store.recordingUndo("Schedule", on: dropped) {
+                for todo in dropped {
+                    schedule(todo, at: location.y, on: day)
+                }
             }
             return true
         }
