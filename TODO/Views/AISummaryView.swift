@@ -24,6 +24,18 @@ struct AISummaryView : View {
     /// summary is restored unchanged: that is the same day being described by
     /// the same text, so a conversation about it is still valid.
     @State private var summaryGeneration = 0
+
+    /// Whether the cards are up. At rest the screen is the wallpaper, a
+    /// greeting, and a word on how the day is going; swiping up brings the
+    /// cards over a blurred backdrop.
+    @State private var isRevealed = false
+    /// How far the finger has dragged the resting screen, in points (negative
+    /// is up). Live only while the drag is under way.
+    @State private var restingDrag: CGFloat = 0
+    /// How far the cards are pulled down past their top, in points. Pulling
+    /// far enough and letting go puts them away.
+    @State private var pullDown: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     
     @Query private var savedSummaries: [SavedAISummary]
 
@@ -57,6 +69,51 @@ struct AISummaryView : View {
         } ?? ""
     }
 
+    var greeting: String { "Good \(timeOfDay)\(nameGreeting)" }
+
+    // MARK: Reveal
+
+    /// Drag needed to bring the cards fully up.
+    private let revealDistance: CGFloat = 260
+    /// Pull past the top of the cards that puts them away on release.
+    private let dismissThreshold: CGFloat = 90
+
+    /// 0 at rest, 1 with the cards up; in between while a drag is under way.
+    ///
+    /// Derived from the finger rather than stored, so the backdrop, the cards,
+    /// and the resting text all move together and a release animates them all
+    /// from wherever the finger let go.
+    private var revealProgress: Double {
+        if isRevealed {
+            // Pulling the cards down eases them back toward rest, so the
+            // gesture that puts them away is visible before it commits.
+            return 1 - min(max(pullDown / (dismissThreshold * 2.5), 0), 1)
+        }
+        return min(max(-restingDrag / revealDistance, 0), 1)
+    }
+
+    private func setRevealed(_ revealed: Bool) {
+        withAnimation(Theme.Animation.panel) {
+            isRevealed = revealed
+            restingDrag = 0
+        }
+    }
+
+    /// Swipe up anywhere on the resting screen. The bottom label is where it
+    /// is invited, but a swipe that starts a little higher means the same.
+    private var revealGesture: some Gesture {
+        DragGesture(minimumDistance: 12)
+            .onChanged { value in
+                // Downward drags have nothing to reveal; let them sit still
+                // rather than pulling the wallpaper off the screen.
+                restingDrag = min(value.translation.height, 0)
+            }
+            .onEnded { value in
+                let flung = -value.predictedEndTranslation.height > revealDistance
+                setRevealed(flung || revealProgress > 0.4)
+            }
+    }
+
     /// Load today's events for the inline calendar.
     ///
     /// Access is only requested if the user has turned calendar events on, so
@@ -86,7 +143,7 @@ struct AISummaryView : View {
     private var summaryPanel: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Good \(timeOfDay)\(nameGreeting)")
+                Text(greeting)
                     .font(.largeTitle)
                     .fontWeight(.medium)
                 Spacer()
@@ -199,37 +256,145 @@ struct AISummaryView : View {
         }
     }
 
+    /// The wallpaper at rest: a greeting at the top and, over a blur that
+    /// fades in at the bottom, a word on how the day is going.
+    ///
+    /// In a `TimelineView` so the greeting turns from afternoon to evening, and
+    /// the count follows midnight, without waiting for an unrelated redraw.
+    private var restingScreen: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            let progress = revealProgress
+
+            VStack(spacing: 0) {
+                Text(greeting)
+                    .font(.largeTitle)
+                    .restingTextStyle()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
+                    .padding(.top, 10)
+                    .opacity(1 - progress)
+                    .offset(y: reduceMotion ? 0 : -40 * progress)
+
+                Spacer(minLength: 0)
+
+                Button {
+                    setRevealed(true)
+                } label: {
+                    VStack(spacing: 6) {
+                        Image(systemName: "chevron.up")
+                        TodayStatusLabel(
+                            day: settings.calendar.startOfDay(for: context.date),
+                            calendar: settings.calendar
+                        )
+                    }
+                    .font(.title2)
+                    .restingTextStyle()
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 12)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Shows today's cards")
+                .padding(.bottom, 16)
+                // Rides a little way up with the finger, so the label reads as
+                // the thing being lifted.
+                .offset(y: reduceMotion ? 0 : restingDrag * 0.35)
+                .opacity(1 - progress)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(alignment: .bottom) {
+                // Fades in from clear so there is no edge where the blur
+                // begins; runs under the tab bar to the bottom of the screen.
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                    .environment(\.colorScheme, .dark)
+                    .mask {
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0),
+                                .init(color: .black.opacity(0.75), location: 0.55),
+                                .init(color: .black, location: 1),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    }
+                    // Measured from the bottom of the screen, not of the safe
+                    // area: the fixed height sits inside a flexible frame that
+                    // runs under the tab bar, so the blur reaches the edge.
+                    .frame(height: 320)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                    .ignoresSafeArea(edges: .bottom)
+                    .opacity(1 - progress)
+                    .allowsHitTesting(false)
+            }
+            .contentShape(Rectangle())
+            .gesture(revealGesture)
+        }
+    }
+
+    /// The glance at the day — summary, weather, schedule, list — that the
+    /// swipe brings up.
+    private var cards: some View {
+        let progress = revealProgress
+
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                // The greeting and the generated text are the one thing not
+                // on a card of its own, so they get their own glass panel
+                // rather than sitting on the photo.
+                summaryPanel
+
+                // The cards stand on their own: they render from local data,
+                // so the glance at today's weather, schedule, and list is
+                // there immediately rather than waiting on the model.
+                Spacer().frame(height: 14)
+
+                VStack(spacing: 14) {
+                    WeatherSummaryCard(forecast: weatherService.weather)
+
+                    dayCards
+                }
+            }
+            .padding([.leading, .trailing])
+            .padding(.bottom, 24)
+            .opacity(progress)
+            .offset(y: reduceMotion ? 0 : 160 * (1 - progress))
+        }
+        .scrollContentBackground(.hidden)
+        // How far the content is pulled down past its top. Only the overscroll
+        // counts: scrolling down through the cards is not a request to leave.
+        .onScrollGeometryChange(for: CGFloat.self) { geometry in
+            -(geometry.contentOffset.y + geometry.contentInsets.top)
+        } action: { _, overscroll in
+            pullDown = max(overscroll, 0)
+        }
+        .onScrollPhaseChange { old, new in
+            guard isRevealed, old == .interacting, new != .interacting else { return }
+            if pullDown > dismissThreshold { setRevealed(false) }
+        }
+        .allowsHitTesting(isRevealed)
+        .accessibilityHidden(!isRevealed)
+        .accessibilityAction(.escape) { setRevealed(false) }
+    }
+
     var body: some View {
         ZStack {
-            SummaryBackgroundView(background: settings.summaryBackground)
+            SummaryBackgroundView(
+                background: settings.summaryBackground,
+                veil: revealProgress
+            )
                 // Changing the backdrop in Settings crosses over rather than
                 // cutting, which is jarring on something filling the screen.
                 .id(settings.summaryBackground)
                 .transition(.opacity)
                 .animation(Theme.Animation.panel, value: settings.summaryBackground)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    // The greeting and the generated text are the one thing not
-                    // on a card of its own, so they get their own glass panel
-                    // rather than sitting on the photo.
-                    summaryPanel
+            cards
 
-                    // The cards stand on their own: they render from local data,
-                    // so the glance at today's weather, schedule, and list is
-                    // there immediately rather than waiting on the model.
-                    Spacer().frame(height: 14)
-
-                    VStack(spacing: 14) {
-                        WeatherSummaryCard(forecast: weatherService.weather)
-
-                        dayCards
-                    }
-                }
-                .padding([.leading, .trailing])
-                .padding(.bottom, 24)
+            if !isRevealed {
+                restingScreen
             }
-            .scrollContentBackground(.hidden)
         }
         .task(id: settings.showCalendarEvents) { await loadEvents() }
         .task { await refreshSummary() }
@@ -318,6 +483,43 @@ struct AISummaryView : View {
 
         guard let compacted = await aiSummaryService.compactMemory(memory.text) else { return }
         store.recordCompaction(text: compacted)
+    }
+}
+
+/// The resting screen's word on the day, e.g. "Halfway done" or "2 left".
+///
+/// Its own query for the same reason as `TodayProgressCard`: it needs the
+/// finished work too, which the summary's unresolved-only fetch leaves out.
+/// Built from the same descriptor and segments as that card, so the word at
+/// rest and the ring one swipe up count the same day.
+struct TodayStatusLabel: View {
+    @Query private var fetched: [Todo]
+
+    init(day: Date, calendar: Calendar = .current) {
+        _fetched = Query(
+            TodoQueries.todayDescriptor(calendar: calendar, now: day, includeResolved: true)
+        )
+    }
+
+    var body: some View {
+        let segments = ProgressSegment.segments(for: TodoQueries.finish(fetched, for: .today))
+        let done = segments.filter(\.isDone).count
+
+        Text(TodayStatus.phrase(done: done, total: segments.count))
+            .contentTransition(.numericText())
+            .animation(Theme.Animation.toggle, value: done)
+            .animation(Theme.Animation.toggle, value: segments.count)
+    }
+}
+
+private extension View {
+    /// Text set straight on the wallpaper. The photo is shown as chosen, with
+    /// no dimming, so a soft shadow is what keeps white text readable on a
+    /// bright one.
+    func restingTextStyle() -> some View {
+        fontWeight(.medium)
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.35), radius: 6, y: 1)
     }
 }
 

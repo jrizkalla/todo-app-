@@ -161,9 +161,13 @@ enum SummaryBackgroundStore {
 /// The backdrop itself: a photo when the user has chosen one, otherwise the
 /// selected gradient.
 ///
-/// Always dimmed and blurred a little. Its job is to give the glass something
-/// to refract, not to be looked at directly — a sharp photo behind translucent
-/// cards makes the text on them unreadable no matter how the card is tinted.
+/// `veil` says how far it recedes. At 0 it is the wallpaper exactly as chosen —
+/// what the Today screen shows at rest, where there is nothing on top of it but
+/// a line of text. At 1 it is dimmed and blurred a little, which is what the
+/// glass cards need: something to refract rather than something to look at, as
+/// a sharp photo behind translucent cards makes their text unreadable no matter
+/// how the card is tinted. Values in between track the swipe that brings the
+/// cards up.
 struct SummaryBackgroundView: View {
     let background: SummaryBackground
 
@@ -173,6 +177,10 @@ struct SummaryBackgroundView: View {
     /// Off for the small swatches in Settings, which are laid out in a form and
     /// must stay inside their own frame.
     var fillsScreen: Bool = true
+
+    /// 0 for the untouched wallpaper, 1 for the dimmed, blurred backdrop the
+    /// cards sit on. Defaults to 1, which is how the Settings swatches show it.
+    var veil: Double = 1
 
     var body: some View {
         ZStack {
@@ -189,7 +197,10 @@ struct SummaryBackgroundView: View {
                         image
                             .resizable()
                             .scaledToFill()
-                            .blur(radius: 6)
+                            // Opaque so the blur does not pull transparency
+                            // in from past the photo's edges, which would draw
+                            // a dark fringe around the screen.
+                            .blur(radius: 6 * veil, opaque: true)
                     }
                     .clipped()
             } else {
@@ -217,6 +228,7 @@ struct SummaryBackgroundView: View {
                 startPoint: .top,
                 endPoint: .bottom
             )
+            .opacity(veil)
         }
         // Clipped so a `scaledToFill` photo cannot paint outside the frame it
         // was given — which is what the Settings swatches rely on.
