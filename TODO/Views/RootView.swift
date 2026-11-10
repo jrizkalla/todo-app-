@@ -51,6 +51,13 @@ struct RootView: View {
     }
 
     @State private var selectedTodo: Todo?
+    /// The to-do open from the Calendar tab, kept apart from `selectedTodo`.
+    ///
+    /// The calendar presents its editor as a sheet, and a sheet is not
+    /// confined to its tab the way a pushed page is: sharing the lists'
+    /// binding would raise the calendar's sheet over whichever tab opened a
+    /// to-do.
+    @State private var calendarSelectedTodo: Todo?
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
 
     /// The day the Calendar tab is showing, and its scale.
@@ -294,7 +301,7 @@ struct RootView: View {
             Tab(AppTab.calendar.title, systemImage: AppTab.calendar.symbol, value: AppTab.calendar) {
                 NavigationStack {
                     CalendarView(
-                        selectedTodo: $selectedTodo,
+                        selectedTodo: $calendarSelectedTodo,
                         destination: .today,
                         anchorDate: $calendarAnchor,
                         scaleBinding: $calendarScale,
@@ -302,7 +309,10 @@ struct RootView: View {
                         windowID: windowState.id,
                         isShowing: windowState.tab == .calendar
                     )
-                    .todoDetailDestination(selection: $selectedTodo)
+                    // A sheet over the grid rather than a pushed page, so it
+                    // swipes down to dismiss and the day stays where it was
+                    // behind it — the way Calendar opens an event.
+                    .todoDetailSheet(selection: $calendarSelectedTodo)
                 }
             }
         }

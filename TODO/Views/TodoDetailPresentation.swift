@@ -153,10 +153,13 @@ private struct TodoDetailPopoverModifier: ViewModifier {
 #endif
 
 extension View {
-    /// The editor for a to-do picked on a calendar that is *itself* a pushed
-    /// page.
+    /// The editor for a to-do picked on a calendar.
     ///
-    /// A sheet rather than another push, because of what a second
+    /// A stock sheet: it swipes down to dismiss, and the grid stays where it
+    /// was underneath it, the way Calendar opens an event. Used by both the
+    /// Calendar tab and the calendars pushed from a list.
+    ///
+    /// For the pushed calendars it is also the only option, because of what a second
     /// `navigationDestination(item:)` for `Todo` does to the stack it is
     /// declared in. The list registers one at its root, the pushed calendar
     /// would register a second, and SwiftUI resolves the pair by presenting

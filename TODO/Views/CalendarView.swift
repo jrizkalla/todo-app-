@@ -8,12 +8,18 @@ import SwiftData
 /// configured default.
 /// The calendar, wrapped so its row query can follow the visible dates.
 ///
-/// A `@Query`'s predicate is fixed when the view is initialized, and the grid's
-/// range is not: the user pages through days and weeks, and the scale switch
-/// changes how much is on screen at once. This wrapper owns the anchor and
-/// scale — either the caller's bindings or its own state — and gives the inner
-/// view an identity built from the resulting date range, so paging rebuilds the
-/// query against the new range rather than leaving it fetching the old one.
+/// A `@Query`'s predicate comes from the view's initializer, and the grid's
+/// range is not fixed: the user pages through days and weeks, and the scale
+/// switch changes how much is on screen at once. This wrapper owns the anchor
+/// and scale — either the caller's bindings or its own state — and re-creates
+/// the inner view's query against the resulting range each time it changes.
+///
+/// Deliberately *not* by giving the inner view an `id` built from the range.
+/// That rebuilt the whole grid, pager included, every time the range moved,
+/// throwing away the pager's scroll state along with it — the reason paging
+/// used to snap to the next day partway through a swipe. Passing the new
+/// descriptor through the initializer re-runs the fetch and leaves the pager
+/// alone.
 ///
 /// Fetching a range rather than a day: the week scale draws seven at once, and
 /// one query for the span beats seven for the columns.
@@ -47,13 +53,11 @@ struct CalendarView: View {
     @State private var localScale: Scale = .day
     @State private var localAnchor = Date()
 
-    /// Paging state, owned here rather than inside the view whose identity
-    /// changes with the range.
+    /// Paging state, owned here beside the anchor it is kept in step with.
     ///
-    /// The inner view is recreated whenever the visible dates move, and a swipe
-    /// *is* the visible dates moving — so `@State` down there would be reset by
-    /// the very gesture that changes it, and the page would snap back under the
-    /// user's finger. Held above the identity, it survives the rebuild.
+    /// The inner view's initializer runs again every time the visible dates
+    /// move, which is every page turn. Holding the index here keeps it out of
+    /// anything that initializer could reset.
     @State private var pageIndex = 0
     @State private var pageOrigin = Date()
 
@@ -99,14 +103,6 @@ struct CalendarView: View {
             windowID: windowID,
             isShowing: isShowing
         )
-        .id(QueryIdentity(start: range.start, end: range.end))
-    }
-
-    /// What the row query is built from. Paging or switching scale moves the
-    /// range, which rebuilds the query.
-    private struct QueryIdentity: Hashable {
-        let start: Date
-        let end: Date
     }
 }
 
@@ -155,6 +151,8 @@ private struct RangedCalendarView: View {
         self.scaleBinding = scaleBinding
         self._pageIndex = pageIndex
         self._pageOrigin = pageOrigin
+        // Only the first value takes; later initializations keep the state.
+        self._scrolledPage = State(initialValue: pageIndex.wrappedValue)
         self.createRequest = createRequest
         self.onShowList = onShowList
         self.windowID = windowID
@@ -283,6 +281,15 @@ private struct RangedCalendarView: View {
     @Binding private var pageIndex: Int
     @Binding private var pageOrigin: Date
 
+    /// The page the horizontal scroll view is on, moment to moment.
+    ///
+    /// Separate from `pageIndex` because it moves with the finger, while
+    /// `pageIndex` — and the anchor, the title and the query behind it — only
+    /// moves once a swipe has settled. Seeded from `pageIndex` in the
+    /// initializer so the scroll view opens on the right page rather than at
+    /// the start of the window.
+    @State private var scrolledPage: Int?
+
     /// How many pages exist either side of the origin. Large enough that
     /// recentring is invisible, small enough to stay cheap.
     private let pageWindow = 200
@@ -391,15 +398,8 @@ private struct RangedCalendarView: View {
         // `draggingTodoID`, so the guard below finds nothing to do and the
         // committed move is never second-guessed here.
         .onChange(of: isTracking) { _, tracking in
-            guard !tracking, let dragged = draggingTodoID else { return }
-            draggingTodoID = nil
-            dragTranslation = 0
-            dragHorizontal = 0
-            dragMode = .move
-            // Select here too. A cancelled drag never reaches `commitDrag`, so
-            // without this the one path that does not select is the one where
-            // the user grabbed a block and got nothing at all.
-            cursor.select(dragged)
+            guard !tracking else { return }
+            putBackCancelledDrag()
         }
         // The app-wide button asks; the calendar answers by blocking out the
         // next quarter hour on the day being shown.
@@ -673,31 +673,52 @@ private struct RangedCalendarView: View {
     /// Days (or weeks) laid out as pages so a sideways swipe tracks the finger
     /// and settles with a real animation, the way Calendar.app does.
     ///
+    /// A horizontal `ScrollView` with paging, not a paged `TabView`. The
+    /// `TabView` wrote its selection back the moment a swipe passed halfway,
+    /// with the finger still down, and everything that follows the page — the
+    /// anchor, the title, the row query — then changed under the gesture. That
+    /// is what made a swipe snap to the next day at the halfway mark, and what
+    /// let a swipe that came back before release land a day off. The scroll
+    /// view is UIKit's own paging: it tracks the finger, decides the page from
+    /// the release velocity, and nothing here is told which page won until it
+    /// has come to rest.
+    ///
     /// Pages are addressed by an integer offset from `pageOrigin` rather than
-    /// by date, because `TabView` needs a stable, ordered selection and dates
-    /// do not increment uniformly across DST or month ends. The window is
-    /// recentred when the user nears either edge, which keeps paging unbounded
-    /// without materializing every day.
+    /// by date, because the scroll position needs stable, ordered ids and
+    /// dates do not increment uniformly across DST or month ends. The window
+    /// is recentred when the user nears either edge, which keeps paging
+    /// unbounded without materializing every day.
     @ViewBuilder
     private var pagedContent: some View {
         #if os(iOS)
-        TabView(selection: $pageIndex) {
-            // Deliberately the whole range rather than a window around the
-            // current page: narrowing the `ForEach` as the index moves changes
-            // the TabView's children mid-gesture, which visibly breaks the
-            // settling animation. Paging stays cheap because each page is
-            // cheap — see `creationStrips`, which no longer runs the day's
-            // query once per fifteen-minute slot.
-            ForEach(pageRange, id: \.self) { offset in
-                dayPage(for: offset, isActive: offset == pageIndex)
-                    .tag(offset)
+        ScrollView(.horizontal) {
+            // Lazy, so only the pages near the one on screen are built out of
+            // the four hundred in the window.
+            LazyHStack(spacing: 0) {
+                ForEach(pageRange, id: \.self) { offset in
+                    dayPage(for: offset, isActive: offset == pageIndex)
+                        .containerRelativeFrame(.horizontal)
+                }
             }
+            .scrollTargetLayout()
         }
-        .tabViewStyle(.page(indexDisplayMode: .never))
+        .scrollTargetBehavior(.paging)
+        .scrollIndicators(.hidden)
+        .scrollPosition(id: $scrolledPage)
+        // Commit the page only once the scroll is at rest. `scrolledPage`
+        // follows the finger, so acting on it directly would bring back the
+        // mid-swipe updates this replaced.
+        .onScrollPhaseChange { _, phase in
+            guard phase == .idle, let settled = scrolledPage, settled != pageIndex else { return }
+            pageIndex = settled
+        }
         .onChange(of: pageIndex) { _, newValue in
             // Paging is the source of truth; the anchor follows it.
             anchor = date(forPage: newValue)
             recentreIfNeeded()
+            // Moves made from outside the swipe — the chevrons, Today, a
+            // recentre — have to move the scroll view too.
+            if scrolledPage != pageIndex { scrolledPage = pageIndex }
         }
         .onChange(of: anchor) { _, _ in
             // The Today button and the chevrons move the anchor directly, so
@@ -710,9 +731,10 @@ private struct RangedCalendarView: View {
             // index has to be recomputed against the date the user was on.
             pageOrigin = anchor
             pageIndex = 0
+            scrolledPage = 0
         }
         #else
-        // No paged TabView on macOS; the chevrons in the header are the way to
+        // No paged scroll view on macOS; the chevrons in the header are the way to
         // move between days there.
         //
         // Driven off `anchor` rather than `pageIndex`, because nothing moves
@@ -1655,8 +1677,8 @@ private struct RangedCalendarView: View {
             // edited, and something has to present it. The list rows already
             // do; the calendar did not, so setting
             // `selectedTodo` from a block had nothing listening and the editor
-            // never appeared there at all. On iOS this is a no-op and the
-            // pushed page still does the work.
+            // never appeared there at all. On iOS this is a no-op; the sheet
+            // the caller attaches with `todoDetailSheet` does the work.
             //
             // Attached here, before the gestures and the context menu, for the
             // same reason the resize handles are: `contextMenu` wraps what it
@@ -1718,7 +1740,8 @@ private struct RangedCalendarView: View {
                         // *was* when the gesture began, which is the geometry
                         // the user actually grabbed.
                         height: baseHeight
-                    )
+                    ),
+                    pressThenDrag: pressThenDrag(for: todo, on: day)
                 )
             )
             // No `contextMenu` here, and that is the point.
@@ -1941,6 +1964,25 @@ private struct RangedCalendarView: View {
         )
     }
 
+    /// The unselected block's press-and-drag, in the form `BlockDragModifier`
+    /// attaches on this platform.
+    ///
+    /// The same move the SwiftUI gesture in `blockGesture` describes — press,
+    /// hold, then the block follows the finger — but on iOS it has to be a
+    /// UIKit recognizer to leave scrolling alone. See `PressThenDrag`.
+    private func pressThenDrag(for todo: Todo, on day: Date) -> PressThenDrag {
+        PressThenDrag(
+            minimumDuration: 0.3,
+            onChanged: { translation in
+                begin(.move, on: todo)
+                dragTranslation = translation.height
+                dragHorizontal = translation.width
+            },
+            onEnded: { commitDrag(todo, on: day) },
+            onCancelled: { putBackCancelledDrag() }
+        )
+    }
+
     /// The grab handle drawn at a selected block's top or bottom edge.
     ///
     /// Decoration only: it carries no gesture and is not hit tested. The block's
@@ -2010,6 +2052,23 @@ private struct RangedCalendarView: View {
         #if os(iOS)
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         #endif
+    }
+
+    /// Put a block back where it was after its drag was cancelled.
+    ///
+    /// A cancelled drag never reaches `commitDrag`, so without this the block
+    /// would stay lifted — shadowed, half-opaque and offset — with nothing
+    /// tracking the finger any more. Does nothing when no drag is in flight,
+    /// which is the case after a normal end: `commitDrag` already cleared it.
+    private func putBackCancelledDrag() {
+        guard let dragged = draggingTodoID else { return }
+        draggingTodoID = nil
+        dragTranslation = 0
+        dragHorizontal = 0
+        dragMode = .move
+        // Select here too. Without this the one path that does not select is
+        // the one where the user grabbed a block and got nothing at all.
+        cursor.select(dragged)
     }
 
     /// Write the drag's result back and clear the in-flight state.
@@ -2297,7 +2356,12 @@ private struct RangedCalendarView: View {
             guard await eventStore.requestAccess() else { return }
         }
 
-        guard let first = visibleDays.first, let last = visibleDays.last,
+        // The pages either side as well as the one on screen: a swipe shows
+        // the neighbour while the finger is still down, and loading only the
+        // current page left the incoming day empty until the swipe settled.
+        let current = page(for: anchor)
+        guard let first = days(forPage: current - 1).first,
+              let last = days(forPage: current + 1).last,
               let rangeEnd = calendar.date(byAdding: .day, value: 1, to: last)
         else { return }
 
@@ -2405,12 +2469,8 @@ private struct RangedCalendarView: View {
 
     /// Move the grid a day or a week, depending on the scale.
     ///
-    /// Deliberately unanimated. Moving the anchor moves the fetch range, which
-    /// is what `CalendarView` builds the inner view's `id` from — so this is an
-    /// identity change, not a property change, and there is nothing for a
-    /// spring to interpolate. Animating it made SwiftUI cross-fade the outgoing
-    /// grid against the incoming one, two unrelated views dissolving into each
-    /// other rather than the page turning.
+    /// Unanimated: the pager follows the anchor by jumping to the matching
+    /// page, the same way the Today button moves it.
     private func shift(by amount: Int) {
         let component: Calendar.Component = scale == .day ? .day : .weekOfYear
         if let next = calendar.date(byAdding: component, value: amount, to: anchor) {
@@ -2461,10 +2521,12 @@ private struct RangedCalendarView: View {
 /// simultaneously loses to the enclosing `ScrollView`, which claims the pan on
 /// both platforms — so the block never moved. High priority takes it back.
 ///
-/// An *unselected* block keeps its gesture simultaneous, because there it is a
-/// long press followed by a drag: the press is what disambiguates it from a
-/// scroll, and claiming the touch outright would stop the grid scrolling
-/// whenever a finger happened to start on a block.
+/// An *unselected* block's gesture is a long press followed by a drag: the
+/// press is what disambiguates it from a scroll, and claiming the touch
+/// outright would stop the grid scrolling whenever a finger happened to start
+/// on a block. On iOS that is `PressThenDrag`, a UIKit recognizer, because the
+/// SwiftUI version claims the touch anyway; macOS keeps the SwiftUI gesture,
+/// attached simultaneously.
 ///
 /// A `ViewModifier` rather than an `if` at the call site: branching there would
 /// give the two cases different view types, so every change of selection would
@@ -2473,6 +2535,7 @@ private struct RangedCalendarView: View {
 private struct BlockDragModifier: ViewModifier {
     let isHighPriority: Bool
     let gesture: AnyGesture<Void>
+    let pressThenDrag: PressThenDrag
 
     @ViewBuilder
     func body(content: Content) -> some View {
@@ -2482,10 +2545,77 @@ private struct BlockDragModifier: ViewModifier {
         if isHighPriority {
             content.highPriorityGesture(gesture)
         } else {
+            #if os(iOS)
+            content.gesture(pressThenDrag)
+            #else
             content.simultaneousGesture(gesture)
+            #endif
         }
     }
 }
+
+/// A long press that turns into a drag, built on UIKit's own recognizer.
+///
+/// SwiftUI's `LongPressGesture().sequenced(before: DragGesture())` takes the
+/// touch away from the enclosing scroll views the moment it lands, even
+/// attached simultaneously, so a swipe that began on a block neither scrolled
+/// the day nor paged to the next one. `UILongPressGestureRecognizer` takes part
+/// in UIKit's own arbitration instead: if the finger moves before the press
+/// duration is up, the press fails and the scroll view's pan gets the touch,
+/// the same as for an event in Calendar. Held long enough, it recognizes and
+/// keeps reporting the finger as it moves, which is the drag.
+///
+/// Translation is measured in global space, because the block being dragged is
+/// itself what moves — a local reading would chase its own offset.
+///
+/// On macOS this type exists only so `BlockDragModifier` has the same shape
+/// on both platforms; nothing attaches it there.
+private struct PressThenDrag {
+    let minimumDuration: TimeInterval
+    let onChanged: (CGSize) -> Void
+    let onEnded: () -> Void
+    let onCancelled: () -> Void
+}
+
+#if os(iOS)
+extension PressThenDrag: UIGestureRecognizerRepresentable {
+    final class Coordinator {
+        var start: CGPoint = .zero
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
+        let recognizer = UILongPressGestureRecognizer()
+        recognizer.minimumPressDuration = minimumDuration
+        return recognizer
+    }
+
+    func handleUIGestureRecognizerAction(
+        _ recognizer: UILongPressGestureRecognizer,
+        context: Context
+    ) {
+        let location = context.converter.location(in: .global)
+
+        switch recognizer.state {
+        case .began:
+            context.coordinator.start = location
+            onChanged(.zero)
+        case .changed:
+            let start = context.coordinator.start
+            onChanged(CGSize(width: location.x - start.x, height: location.y - start.y))
+        case .ended:
+            onEnded()
+        case .cancelled, .failed:
+            onCancelled()
+        default:
+            break
+        }
+    }
+}
+#endif
 
 #if DEBUG
 private struct CalendarPreviewHost: View {
