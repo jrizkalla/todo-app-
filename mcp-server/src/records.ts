@@ -38,6 +38,8 @@ export interface CKRecord {
 
 export interface Todo {
   recordName: string;
+  /** The version CloudKit last saw; an update must name it or is refused as a conflict. */
+  recordChangeTag?: string;
   id: string;
   title: string;
   notes: string;
@@ -149,6 +151,7 @@ export function decodeTodo(record: CKRecord): Todo | undefined {
   const mode = str(record, "recurrenceModeRaw");
   return {
     recordName: record.recordName,
+    recordChangeTag: record.recordChangeTag,
     id: id.toUpperCase(),
     title: str(record, "title") ?? "",
     notes: str(record, "notes") ?? "",
@@ -297,6 +300,22 @@ export function encodeNewTodo(todo: NewTodo, types: FieldTypes): Record<string, 
   putRef("space", todo.spaceRef);
   putRef("parent", todo.parentRef);
   return fields;
+}
+
+/**
+ * The fields that cancel a to-do, as the app's `Todo.setState(.cancelled)`
+ * writes them: the state, when it was resolved, and the modification time.
+ * Sent as an update, so every other field is left as it is.
+ */
+export function encodeCancellation(now: number, types: FieldTypes): Record<string, CKField> {
+  const known = types[RecordType.todo] ?? {};
+  const field = (name: string, value: unknown, defaultType: string): [string, CKField] =>
+    [`CD_${name}`, { value, type: known[`CD_${name}`] ?? defaultType }];
+  return Object.fromEntries([
+    field("stateRaw", "cancelled", "STRING"),
+    field("resolvedAt", now, "TIMESTAMP"),
+    field("modifiedAt", now, "TIMESTAMP"),
+  ]);
 }
 
 /** Record every field's type, by record type, from records the mirror wrote. */

@@ -134,7 +134,7 @@ const owner = await authorize(claude.client_id, "_owner123", { verifier });
 const ownerURL = new URL(owner.location);
 check("the owner is admitted, back to Claude with a code", ownerURL.origin + ownerURL.pathname === CLAUDE && ownerURL.searchParams.has("code"), owner.location);
 check("Claude's state is returned", ownerURL.searchParams.get("state") === "claude-state");
-check("the consent page lists the permissions", /delete only the to-dos it added/.test(owner.html));
+check("the consent page lists the permissions", /mark as cancelled only the to-dos it added/.test(owner.html) && !/delete only/.test(owner.html));
 
 const tokens = await exchange(claude.client_id, ownerURL.searchParams.get("code"), verifier);
 check("the code exchanges for tokens", tokens.status === 200 && tokens.body.access_token, JSON.stringify(tokens.body));
@@ -155,7 +155,8 @@ console.log("tools");
   const notify = await mcp(access, undefined, undefined, { jsonrpc: "2.0", method: "notifications/initialized" });
   check("notifications get 202", notify.status === 202);
   const list = await mcp(access, "tools/list", {});
-  check("five tools", list.body.result.tools.length === 5);
+  const names = list.body.result.tools.map((t) => t.name).sort().join(",");
+  check("five tools, none of them a delete", names === "cancel_todo,create_todo,get_todo,list_spaces,list_todos", names);
 
   // Each call spends the CloudKit token and must adopt the next; several in a
   // row, and two at once, prove the rotation and the serialization.
@@ -180,12 +181,20 @@ console.log("tools");
   ]);
   check("JSON-RPC batches are refused", batch.body.error?.code === -32600);
 
-  const users = await tool(access, "delete_todo", { id: "22222222-2222-2222-2222-222222222222" });
-  check("the user's to-do cannot be deleted", users.isError && /not created by Claude/.test(users.content[0].text));
-  const own = await tool(access, "delete_todo", { id });
-  check("Claude's own to-do can", !own.isError, JSON.stringify(own));
+  const users = await tool(access, "cancel_todo", { id: "22222222-2222-2222-2222-222222222222" });
+  check("the user's to-do cannot be cancelled", users.isError && /not created by Claude/.test(users.content[0].text));
+  const own = await tool(access, "cancel_todo", { id });
+  check("Claude's own to-do can", !own.isError && own.structuredContent.cancelled.state === "cancelled", JSON.stringify(own));
   const after = await (await fetch(`${MOCK}/__records`)).json();
-  check("…and is gone from iCloud, the user's still there", !after.some((r) => r.fields?.CD_uuid?.value === id) && after.some((r) => r.recordName === "todo-1"));
+  const kept = after.find((r) => r.fields?.CD_uuid?.value === id);
+  check("…and stays in iCloud, marked cancelled", kept?.fields.CD_stateRaw.value === "cancelled" && kept.fields.CD_title.value === "Call the plumber");
+  check("the user's to-do is untouched", after.find((r) => r.recordName === "todo-1")?.fields.CD_stateRaw.value === "open");
+  const logbook = await tool(access, "list_todos", { list: "logbook" });
+  check("the cancelled to-do is in the Logbook", logbook.structuredContent.todos.some((t) => t.id === id));
+  const deleting = await mcp(access, "tools/call", { name: "delete_todo", arguments: { id } });
+  check("there is no delete tool", deleting.body.error?.code === -32602);
+  const ops = await (await fetch(`${MOCK}/__operations`)).json();
+  check("the server only ever created and updated records", ops.length > 0 && ops.every((op) => op === "create" || op === "update"), JSON.stringify(ops));
 }
 
 console.log("one connection at a time");

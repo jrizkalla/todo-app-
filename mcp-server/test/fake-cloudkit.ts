@@ -1,4 +1,4 @@
-import type { TodoStoreBackend } from "../src/cloudkit";
+import { CloudKitConflictError, type TodoStoreBackend } from "../src/cloudkit";
 import { type CKField, type CKRecord, RecordType } from "../src/records";
 
 /** An in-memory stand-in for the CloudKit zone, with records shaped like the mirror's. */
@@ -6,8 +6,11 @@ export class FakeCloudKit implements TodoStoreBackend {
   records = new Map<string, CKRecord>();
   created = new Set<string>();
   writes: CKRecord[] = [];
-  deletes: string[] = [];
+  updates: { recordName: string; fields: Record<string, CKField> }[] = [];
+  /** Runs once, just before the next update lands: a device editing the record mid-call. */
+  beforeNextUpdate?: () => void;
   private counter = 0;
+  private tag = 0;
 
   /** Relationship fields as the mirror wrote them; flip to test the reference form. */
   constructor(private readonly relationshipType: "STRING" | "REFERENCE" = "STRING") {}
@@ -75,7 +78,7 @@ export class FakeCloudKit implements TodoStoreBackend {
     if (options.resolvedAt !== undefined) fields.CD_resolvedAt = { value: options.resolvedAt, type: "TIMESTAMP" };
     if (options.space) fields.CD_space = this.rel(options.space);
     if (options.parent) fields.CD_parent = this.rel(options.parent);
-    this.records.set(recordName, { recordName, recordType: RecordType.todo, fields });
+    this.records.set(recordName, { recordName, recordType: RecordType.todo, recordChangeTag: `t${++this.tag}`, fields });
     return { recordName, id };
   }
 
@@ -94,6 +97,13 @@ export class FakeCloudKit implements TodoStoreBackend {
     });
   }
 
+  /** Change a record the way a device would, bumping its version. */
+  edit(recordName: string, fields: Record<string, CKField>): void {
+    const record = this.records.get(recordName)!;
+    record.fields = { ...record.fields, ...fields };
+    record.recordChangeTag = `t${++this.tag}`;
+  }
+
   todoCount(): number {
     return [...this.records.values()].filter((r) => r.recordType === RecordType.todo).length;
   }
@@ -108,13 +118,20 @@ export class FakeCloudKit implements TodoStoreBackend {
   }
   async createRecord(record: CKRecord) {
     this.writes.push(structuredClone(record));
-    const saved = { ...structuredClone(record), recordChangeTag: "1" };
+    const saved = { ...structuredClone(record), recordChangeTag: `t${++this.tag}` };
     this.records.set(record.recordName, saved);
     return saved;
   }
-  async deleteRecord(recordName: string) {
-    this.deletes.push(recordName);
-    this.records.delete(recordName);
+  async updateRecord(recordName: string, recordChangeTag: string, fields: Record<string, CKField>) {
+    const hook = this.beforeNextUpdate;
+    this.beforeNextUpdate = undefined;
+    hook?.();
+    const record = this.records.get(recordName);
+    if (!record) throw new Error(`no record ${recordName}`);
+    if (record.recordChangeTag !== recordChangeTag) throw new CloudKitConflictError("conflict");
+    this.updates.push({ recordName, fields: structuredClone(fields) });
+    this.edit(recordName, fields);
+    return structuredClone(record);
   }
   async recordCreation(todoID: string) {
     this.created.add(todoID.toUpperCase());

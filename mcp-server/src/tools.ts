@@ -1,15 +1,15 @@
-import type { TodoStoreBackend } from "./cloudkit";
+import { CloudKitConflictError, type TodoStoreBackend } from "./cloudkit";
 import {
   DateInputError, addDays, dateString, dateTimeString, parseDateInput, startOfDay, startOfWeek,
 } from "./dates";
 import {
   type CKRecord, type FieldTypes, type Reminder, type Space, type Todo,
-  RecordType, collectFieldTypes, decodeReminder, decodeSpace, decodeTodo, encodeNewTodo,
+  RecordType, collectFieldTypes, decodeReminder, decodeSpace, decodeTodo, encodeCancellation, encodeNewTodo,
 } from "./records";
 
 // The tools Claude gets, and the rules they enforce.
 //
-// Three rules shape the surface, enforced here rather than left to the tool
+// Four rules shape the surface, enforced here rather than left to the tool
 // descriptions — a description is a request, this is the permission:
 //
 // * Reading is unrestricted: every to-do, with every field the app keeps.
@@ -17,12 +17,14 @@ import {
 //   array parameter, no subtask list, and rejects unknown arguments, so a
 //   `"todos": [...]` smuggled in is an error rather than silently dropped.
 //   The protocol layer refuses JSON-RPC batches for the same reason.
-// * Deleting is limited to Claude's own work. `delete_todo` consults the
-//   record of what this server created, and also refuses when the delete would
-//   take along something Claude did not make: a subtask or reminder the user
-//   added. CloudKit does not cascade, so this server never deletes more than
-//   one record — and the app's own cascade rule would otherwise remove the
-//   user's subtasks when it imported the delete.
+// * Nothing is ever deleted. There is no delete tool, and the CloudKit layer
+//   has no delete operation, so no argument or bug can reach one.
+// * Cancelling is limited to Claude's own work. `cancel_todo` consults the
+//   record of what this server created and changes only the state, the way
+//   the app's Cancel does. A cancelled to-do stays in the Logbook, where the
+//   user can reopen it. It follows the app's rule that a to-do with open
+//   subtasks cannot be resolved, and it never cascades: cancelling one to-do
+//   changes one record.
 
 export class ToolError extends Error {}
 
@@ -129,14 +131,15 @@ export const toolDefinitions = [
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
   {
-    name: "delete_todo",
-    title: "Delete a to-do Claude created",
+    name: "cancel_todo",
+    title: "Cancel a to-do Claude created",
     description:
-      "Delete a to-do that Claude created through this server. To-dos the user made cannot be deleted, and " +
-      "neither can one of Claude's if the user has since added subtasks or reminders to it. Check " +
-      "created_by_claude first. This cannot be undone.",
+      "Mark a to-do that Claude created through this server as cancelled. It is not deleted: it moves to the " +
+      "Logbook, where the user can reopen it. To-dos the user made cannot be cancelled, so check " +
+      "created_by_claude first. A to-do with open subtasks cannot be cancelled until they are resolved; cancel " +
+      "Claude's own subtasks first, one at a time. Nothing can be deleted through this server.",
     inputSchema: { type: "object", properties: { id: idProperty }, required: ["id"], additionalProperties: false },
-    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
 ] as const;
 
@@ -278,7 +281,7 @@ export class TodoTools {
       case "get_todo": return this.getTodo(args);
       case "list_spaces": return this.listSpaces(args);
       case "create_todo": return this.createTodo(args);
-      case "delete_todo": return this.deleteTodo(args);
+      case "cancel_todo": return this.cancelTodo(args);
       default: throw new ToolError(`Unknown tool “${name}”.`);
     }
   }
@@ -545,7 +548,7 @@ export class TodoTools {
     };
 
     // Recorded before the write, not after: if the write lands but the
-    // response is lost, Claude can still find and remove its own to-do. An
+    // response is lost, Claude can still find and cancel its own to-do. An
     // entry for a write that failed names a uuid nothing will ever have.
     await this.backend.recordCreation(id);
     const saved = await this.backend.createRecord(record);
@@ -555,37 +558,57 @@ export class TodoTools {
     return { created: this.json(created, snapshot) };
   }
 
-  // MARK: delete_todo
+  // MARK: cancel_todo
 
-  private async deleteTodo(args: Args): Promise<Json> {
+  private async cancelTodo(args: Args): Promise<Json> {
     const reader = new ArgumentReader(args, ["id"]);
     const id = reader.requiredUUID("id");
+    // Once more on a conflict: the to-do changed on a device between the read
+    // and the write, so the rules are checked again against the new version.
+    try {
+      return await this.cancelOnce(id);
+    } catch (error) {
+      if (!(error instanceof CloudKitConflictError)) throw error;
+      return this.cancelOnce(id);
+    }
+  }
+
+  private async cancelOnce(id: string): Promise<Json> {
     const snapshot = await this.snapshot();
     const todo = this.existing(snapshot, id);
 
     if (!snapshot.createdByClaude.has(todo.id)) {
       throw new ToolError(
-        `“${todo.title}” was not created by Claude, so it cannot be deleted through this server. Ask the user to delete it in the app.`,
+        `“${todo.title}” was not created by Claude, so it cannot be cancelled through this server. Ask the user to cancel it in the app.`,
       );
     }
-    const subtasks = snapshot.descendants(todo);
-    if (subtasks.length > 0) {
-      const foreign = subtasks.filter((child) => !snapshot.createdByClaude.has(child.id)).length;
+    if (todo.state === "cancelled") return { cancelled: this.json(todo, snapshot), already_cancelled: true };
+    if (todo.state === "completed") {
+      throw new ToolError(`“${todo.title}” is already completed. Only the user can change a completed to-do.`);
+    }
+    // Resolving a series, or one of its occurrences, is what makes the app
+    // schedule the next occurrence. That logic runs only on a device, so it
+    // is left to the user rather than half-done from here.
+    if (isTemplate(todo) || todo.recurrenceTemplateRef) {
+      throw new ToolError(`“${todo.title}” repeats. Ask the user to cancel it in the app, which handles the series.`);
+    }
+    const open = snapshot.children(todo).filter((child) => !isResolved(child));
+    if (open.length > 0) {
+      const foreign = open.filter((child) => !snapshot.createdByClaude.has(child.id)).length;
+      const count = (n: number) => `${n} open subtask${n === 1 ? "" : "s"}`;
       throw new ToolError(
         foreign > 0
-          ? `“${todo.title}” now contains ${foreign} subtask${foreign === 1 ? "" : "s"} Claude did not create, which deleting it would delete too.`
-          : `“${todo.title}” has subtasks. Delete them first, one at a time, then delete it.`,
+          ? `“${todo.title}” has ${count(open.length)}, ${foreign} of them added by the user. A to-do cannot be cancelled while its subtasks are open; ask the user.`
+          : `“${todo.title}” has ${count(open.length)}. Cancel them first, one at a time, then cancel it.`,
       );
     }
-    const reminders = snapshot.remindersOf(todo).length;
-    if (reminders > 0) {
-      throw new ToolError(
-        `The user has added ${reminders} reminder${reminders === 1 ? "" : "s"} to “${todo.title}”, which deleting it would delete too.`,
-      );
-    }
+    if (!todo.recordChangeTag) throw new ToolError(`iCloud did not report a version for “${todo.title}”, so it cannot be updated safely.`);
 
-    await this.backend.deleteRecord(todo.recordName);
-    return { deleted: reference(todo) };
+    const now = this.now();
+    const fields = encodeCancellation(now, snapshot.fieldTypes);
+    const saved = await this.backend.updateRecord(todo.recordName, todo.recordChangeTag, fields);
+    const cancelled: Todo = { ...todo, state: "cancelled", resolvedAt: now, modifiedAt: now, recordChangeTag: saved.recordChangeTag };
+    return { cancelled: this.json(cancelled, snapshot) };
   }
 
   // MARK: Helpers

@@ -47,7 +47,7 @@ describe("protocol", () => {
     const { tools } = setup();
     const reply = (await handleMessage({ jsonrpc: "2.0", id: "a", method: "tools/list" }, tools)) as any;
     expect(reply.body.result.tools.map((t: any) => t.name).sort()).toEqual(
-      ["create_todo", "delete_todo", "get_todo", "list_spaces", "list_todos"],
+      ["cancel_todo", "create_todo", "get_todo", "list_spaces", "list_todos"],
     );
   });
 
@@ -284,50 +284,145 @@ describe("creating", () => {
   });
 });
 
-describe("deleting", () => {
-  it("deletes what Claude created", async () => {
+describe("cancelling", () => {
+  const stateOf = (cloud: FakeCloudKit, recordName: string) => cloud.records.get(recordName)!.fields!.CD_stateRaw!.value;
+
+  it("marks what Claude created as cancelled, and keeps it", async () => {
     const { cloud, call } = setup();
     const id = (await call("create_todo", { title: "Temporary" })).output.created.id;
-    const result = await call("delete_todo", { id });
+    const recordName = cloud.writes[0]!.recordName;
+    const result = await call("cancel_todo", { id });
     expect(result.isError, result.text).toBe(false);
-    expect(cloud.todoCount()).toBe(0);
+    expect(result.output.cancelled).toMatchObject({ id, state: "cancelled", is_resolved: true });
+    expect(cloud.todoCount()).toBe(1);
+    expect(stateOf(cloud, recordName)).toBe("cancelled");
+    expect(cloud.records.get(recordName)!.fields!.CD_resolvedAt).toEqual({ value: NOW, type: "TIMESTAMP" });
+  });
+
+  it("changes only the state, resolved and modified times", async () => {
+    const { cloud, call } = setup();
+    const id = (await call("create_todo", { title: "Temporary", notes: "keep me" })).output.created.id;
+    await call("cancel_todo", { id });
+    expect(Object.keys(cloud.updates[0]!.fields).sort()).toEqual(["CD_modifiedAt", "CD_resolvedAt", "CD_stateRaw"]);
+    expect(cloud.records.get(cloud.writes[0]!.recordName)!.fields!.CD_notes!.value).toBe("keep me");
+  });
+
+  it("then shows it in the Logbook", async () => {
+    const { call } = setup();
+    const id = (await call("create_todo", { title: "Temporary" })).output.created.id;
+    await call("cancel_todo", { id });
+    const logbook = (await call("list_todos", { list: "logbook" })).output.todos;
+    expect(logbook.map((t: any) => t.id)).toEqual([id]);
   });
 
   it("refuses the user's to-dos", async () => {
     const { cloud, call } = setup();
     const mine = cloud.addTodo({ title: "My important thing" });
-    const result = await call("delete_todo", { id: mine.id });
+    const result = await call("cancel_todo", { id: mine.id });
     expect(result.isError).toBe(true);
     expect(result.text).toContain("not created by Claude");
-    expect(cloud.deletes).toHaveLength(0);
+    expect(cloud.updates).toHaveLength(0);
+    expect(stateOf(cloud, mine.recordName)).toBe("open");
   });
 
-  it("refuses when the user added a subtask", async () => {
+  it("is a no-op on a to-do already cancelled", async () => {
+    const { cloud, call } = setup();
+    const id = (await call("create_todo", { title: "Twice" })).output.created.id;
+    await call("cancel_todo", { id });
+    const again = await call("cancel_todo", { id });
+    expect(again.isError).toBe(false);
+    expect(again.output.already_cancelled).toBe(true);
+    expect(cloud.updates).toHaveLength(1);
+  });
+
+  it("leaves a completed to-do completed", async () => {
+    const { cloud, call } = setup();
+    const id = (await call("create_todo", { title: "Done" })).output.created.id;
+    cloud.edit(cloud.writes[0]!.recordName, { CD_stateRaw: { value: "completed", type: "STRING" } });
+    const result = await call("cancel_todo", { id });
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain("already completed");
+    expect(cloud.updates).toHaveLength(0);
+  });
+
+  it("refuses while the user's subtask is open, and allows it once resolved", async () => {
     const { cloud, call } = setup();
     const id = (await call("create_todo", { title: "Claude's project", is_project: true })).output.created.id;
-    const recordName = cloud.writes[0]!.recordName;
-    cloud.addTodo({ title: "User's subtask", parent: recordName });
-    const result = await call("delete_todo", { id });
-    expect(result.isError).toBe(true);
-    expect(result.text).toContain("did not create");
-    expect(cloud.deletes).toHaveLength(0);
+    const sub = cloud.addTodo({ title: "User's subtask", parent: cloud.writes[0]!.recordName });
+    const blocked = await call("cancel_todo", { id });
+    expect(blocked.isError).toBe(true);
+    expect(blocked.text).toContain("added by the user");
+    expect(cloud.updates).toHaveLength(0);
+    cloud.edit(sub.recordName, { CD_stateRaw: { value: "completed", type: "STRING" } });
+    expect((await call("cancel_todo", { id })).isError).toBe(false);
+    expect(stateOf(cloud, sub.recordName)).toBe("completed");
   });
 
-  it("asks for Claude's own subtasks to go first, then allows the parent", async () => {
+  it("asks for Claude's own subtasks to go first, and never cascades", async () => {
     const { cloud, call } = setup();
     const parent = (await call("create_todo", { title: "Parent" })).output.created.id;
     const child = (await call("create_todo", { title: "Child", parent_id: parent })).output.created.id;
-    expect((await call("delete_todo", { id: parent })).isError).toBe(true);
-    expect((await call("delete_todo", { id: child })).isError).toBe(false);
-    expect((await call("delete_todo", { id: parent })).isError).toBe(false);
-    expect(cloud.todoCount()).toBe(0);
+    const first = await call("cancel_todo", { id: parent });
+    expect(first.isError).toBe(true);
+    expect(first.text).toContain("Cancel them first");
+    expect(cloud.updates).toHaveLength(0);
+    expect((await call("cancel_todo", { id: child })).isError).toBe(false);
+    expect((await call("cancel_todo", { id: parent })).isError).toBe(false);
+    expect(cloud.updates).toHaveLength(2);
   });
 
-  it("refuses when the user added a reminder", async () => {
+  it("does not let reminders block it", async () => {
     const { cloud, call } = setup();
     const id = (await call("create_todo", { title: "Remind me" })).output.created.id;
     cloud.addReminder(cloud.writes[0]!.recordName);
-    expect((await call("delete_todo", { id })).isError).toBe(true);
-    expect(cloud.deletes).toHaveLength(0);
+    expect((await call("cancel_todo", { id })).isError).toBe(false);
+  });
+
+  it("refuses a repeating to-do", async () => {
+    const { cloud, call } = setup();
+    const id = (await call("create_todo", { title: "Weekly" })).output.created.id;
+    cloud.edit(cloud.writes[0]!.recordName, { CD_recurrenceModeRaw: { value: "fixed", type: "STRING" } });
+    const result = await call("cancel_todo", { id });
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain("repeats");
+  });
+
+  it("re-reads and re-checks when a device changed the to-do mid-call", async () => {
+    const { cloud, call } = setup();
+    const id = (await call("create_todo", { title: "Racy" })).output.created.id;
+    const recordName = cloud.writes[0]!.recordName;
+    // The user files a subtask under it on a device, which also moves its version.
+    cloud.beforeNextUpdate = () => {
+      cloud.addTodo({ title: "User's new subtask", parent: recordName });
+      cloud.edit(recordName, {});
+    };
+    const result = await call("cancel_todo", { id });
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain("added by the user");
+    expect(stateOf(cloud, recordName)).toBe("open");
+  });
+
+  it("retries a conflict that leaves the rules satisfied", async () => {
+    const { cloud, call } = setup();
+    const id = (await call("create_todo", { title: "Renamed meanwhile" })).output.created.id;
+    const recordName = cloud.writes[0]!.recordName;
+    cloud.beforeNextUpdate = () => cloud.edit(recordName, { CD_title: { value: "Renamed", type: "STRING" } });
+    const result = await call("cancel_todo", { id });
+    expect(result.isError, result.text).toBe(false);
+    expect(cloud.records.get(recordName)!.fields!.CD_title!.value).toBe("Renamed");
+    expect(stateOf(cloud, recordName)).toBe("cancelled");
+  });
+
+  it("offers no way to delete", async () => {
+    const { cloud, tools, call } = setup();
+    const id = (await call("create_todo", { title: "Stays" })).output.created.id;
+    const reply = (await handleMessage(
+      { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "delete_todo", arguments: { id } } },
+      tools,
+    )) as any;
+    expect(reply.body.error).toEqual({ code: -32602, message: "Unknown tool: delete_todo" });
+    expect(toolDefinitions.some((tool) => /delet/i.test(tool.name))).toBe(false);
+    expect("deleteRecord" in cloud).toBe(false);
+    expect(cloud.todoCount()).toBe(1);
   });
 });

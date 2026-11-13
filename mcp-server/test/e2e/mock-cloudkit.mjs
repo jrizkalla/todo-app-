@@ -3,6 +3,11 @@
 // token and hands back the next one; a spent or unknown token gets 421, the
 // way Apple's documentation describes.
 //
+// Record updates are checked the way CloudKit checks them: an "update" must
+// carry the record's current change tag, and changes only the fields sent.
+// Any other operation, delete included, is refused with BAD_REQUEST, and every
+// operation type seen is logged at /__operations.
+//
 // Control endpoints (for the driver): POST /__expire ends the session.
 
 import http from "node:http";
@@ -21,13 +26,15 @@ const issue = (user) => {
 };
 
 const records = new Map();
+const operations = [];
+let tag = 0;
 const put = (record) => records.set(record.recordName, record);
-put({ recordName: "space-1", recordType: "CD_Space", fields: {
+put({ recordName: "space-1", recordType: "CD_Space", recordChangeTag: `t${++tag}`, fields: {
   CD_uuid: { value: "11111111-1111-1111-1111-111111111111", type: "STRING" },
   CD_name: { value: "Home", type: "STRING" }, CD_sortIndex: { value: 0, type: "INT64" },
   CD_colorHex: { value: "#336699", type: "STRING" }, CD_symbolName: { value: "house", type: "STRING" },
   CD_isHiddenByFocus: { value: 0, type: "INT64" } } });
-put({ recordName: "todo-1", recordType: "CD_Todo", fields: {
+put({ recordName: "todo-1", recordType: "CD_Todo", recordChangeTag: `t${++tag}`, fields: {
   CD_entityName: { value: "Todo", type: "STRING" },
   CD_uuid: { value: "22222222-2222-2222-2222-222222222222", type: "STRING" },
   CD_title: { value: "Buy milk", type: "STRING" }, CD_notes: { value: "", type: "STRING" },
@@ -50,6 +57,7 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === "/__expire") { live.clear(); return send(res, 200, {}); }
   if (url.pathname === "/__issue") return send(res, 200, { token: issue(url.searchParams.get("user")) });
   if (url.pathname === "/__records") return send(res, 200, [...records.values()]);
+  if (url.pathname === "/__operations") return send(res, 200, operations);
 
   const match = /^\/database\/1\/([^/]+)\/(development|production)\/private\/(.+)$/.exec(url.pathname);
   if (!match) return send(res, 404, { serverErrorCode: "NOT_FOUND" });
@@ -83,14 +91,22 @@ const server = http.createServer(async (req, res) => {
     if (json.zoneID?.zoneName !== ZONE) return send(res, 400, { serverErrorCode: "BAD_REQUEST" }, next);
     const out = [];
     for (const op of json.operations) {
+      operations.push(op.operationType);
+      const name = op.record?.recordName;
       if (op.operationType === "create") {
-        if (records.has(op.record.recordName)) { out.push({ recordName: op.record.recordName, serverErrorCode: "CONFLICT" }); continue; }
-        const saved = { ...op.record, recordChangeTag: "x1" };
+        if (records.has(name)) { out.push({ recordName: name, serverErrorCode: "CONFLICT" }); continue; }
+        const saved = { ...op.record, recordChangeTag: `t${++tag}` };
         put(saved);
         out.push(saved);
-      } else if (op.operationType === "forceDelete") {
-        records.delete(op.record.recordName);
-        out.push({ recordName: op.record.recordName, deleted: true });
+      } else if (op.operationType === "update") {
+        const existing = records.get(name);
+        if (!existing) { out.push({ recordName: name, serverErrorCode: "NOT_FOUND" }); continue; }
+        if (op.record.recordChangeTag !== existing.recordChangeTag) { out.push({ recordName: name, serverErrorCode: "CONFLICT" }); continue; }
+        const saved = { ...existing, fields: { ...existing.fields, ...op.record.fields }, recordChangeTag: `t${++tag}` };
+        put(saved);
+        out.push(saved);
+      } else {
+        out.push({ recordName: name, serverErrorCode: "BAD_REQUEST", reason: `the mock does not allow ${op.operationType}` });
       }
     }
     return send(res, 200, { records: out }, next);

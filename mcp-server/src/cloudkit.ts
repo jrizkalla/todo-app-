@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
-import { type CKRecord, ZONE_NAME } from "./records";
+import { type CKField, type CKRecord, ZONE_NAME } from "./records";
 
 // CloudKit Web Services, signed in as the owner.
 //
@@ -17,7 +17,10 @@ import { type CKRecord, ZONE_NAME } from "./records";
 //   a token the first already spent.
 //
 // The same object keeps the record of which to-dos Claude created, because the
-// delete rule depends on it and it must never read stale.
+// cancel rule depends on it and it must never read stale.
+//
+// Nothing here deletes a record. The backend can create a record and update
+// one; there is no delete operation to call.
 
 const API = "https://api.apple-cloudkit.com/database/1";
 
@@ -240,11 +243,18 @@ export class CloudKitAuthError extends Error {
 
 export class CloudKitError extends Error {}
 
+/** The record changed since it was read: its change tag no longer matches. */
+export class CloudKitConflictError extends CloudKitError {}
+
 /** The operations the tools need, over a gateway. Split out so tests can fake it. */
 export interface TodoStoreBackend {
   fetchRecords(recordTypes: string[]): Promise<CKRecord[]>;
   createRecord(record: CKRecord): Promise<CKRecord>;
-  deleteRecord(recordName: string): Promise<void>;
+  /**
+   * Change only the given fields of an existing record. `recordChangeTag` is
+   * the version that was read; a newer one on the server is a conflict.
+   */
+  updateRecord(recordName: string, recordChangeTag: string, fields: Record<string, CKField>): Promise<CKRecord>;
   recordCreation(todoID: string): Promise<void>;
   createdByClaude(todoIDs: string[]): Promise<string[]>;
   /** Download an asset's contents, for a long text field the mirror moved out of the record. */
@@ -304,14 +314,20 @@ export function cloudKitBackend(env: Env): TodoStoreBackend {
       return saved;
     },
 
-    async deleteRecord(recordName) {
+    async updateRecord(recordName, recordChangeTag, fields) {
+      // "update" changes only the fields sent and requires the change tag, so a
+      // to-do edited on a device since it was read is refused, not overwritten.
       const body = await call({
         method: "POST",
         path: "records/modify",
-        body: { zoneID, atomic: true, operations: [{ operationType: "forceDelete", record: { recordName } }] },
+        body: { zoneID, atomic: true, operations: [{ operationType: "update", record: { recordName, recordChangeTag, fields } }] },
       });
-      const result = body?.records?.[0] as CKRecord | undefined;
-      if (result?.serverErrorCode) throw new CloudKitError(`iCloud did not delete the to-do: ${result.reason ?? result.serverErrorCode}`);
+      const saved = body?.records?.[0] as CKRecord | undefined;
+      if (saved?.serverErrorCode === "CONFLICT") throw new CloudKitConflictError("The to-do changed in iCloud while it was being updated.");
+      if (!saved || saved.serverErrorCode) {
+        throw new CloudKitError(`iCloud did not update the to-do: ${saved?.reason ?? saved?.serverErrorCode ?? "no record returned"}`);
+      }
+      return saved;
     },
 
     recordCreation: (todoID) => stub.recordCreation(todoID),

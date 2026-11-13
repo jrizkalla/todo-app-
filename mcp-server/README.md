@@ -10,9 +10,9 @@ A remote [MCP](https://modelcontextprotocol.io) server that lets Claude read and
 | `get_todo` | One to-do, with its subtasks and parent chain |
 | `list_spaces` | Spaces and their projects, for filing new to-dos |
 | `create_todo` | **One** to-do per call. There is no bulk form, unknown arguments are rejected, and JSON-RPC batches are refused |
-| `delete_todo` | Only to-dos Claude created through this server, and only if you haven't added subtasks or reminders to them |
+| `cancel_todo` | Marks a to-do as cancelled, the way the app's Cancel does. Only to-dos Claude created through this server, and only once their subtasks are resolved. Repeating to-dos are left to you |
 
-Claude cannot edit, complete, or move anything, and cannot delete your to-dos.
+**Nothing can be deleted.** There is no delete tool, and the server's CloudKit layer has no delete operation. A cancelled to-do stays in your Logbook, where you can reopen it. Claude cannot edit, complete, or move anything, and cannot cancel your to-dos.
 
 ## Who can connect
 
@@ -90,7 +90,7 @@ Then connect again from Claude. From then on only that Apple ID is accepted.
 - **Development vs. production.** Builds you run from Xcode sync to CloudKit's *development* environment, which is the default here. If you install from TestFlight or the App Store, set `CLOUDKIT_ENVIRONMENT` to `production` and create the API token in the Production environment.
 - **Time zone.** Dates are read and written in `TIME_ZONE` (America/Denver, from your Mac). Set `WEEK_STARTS_ON_MONDAY` to match the app's setting.
 - **Lists are close to, not identical to, the app's.** The app's list rules live in Swift. Here, "today" is work scheduled or due today plus anything overdue, "anytime" is filed work with no date, and Focus filters don't apply. `list_todos` documents each list for Claude.
-- **Deletes can't be undone** from the app, because they happen in iCloud, not on a device.
+- **Cancelling is an update, not a rewrite.** It changes only the state, the resolved time and the modified time, and names the version it read, so if you edited the to-do on a device in the meantime CloudKit refuses the write and the server re-reads and re-checks before trying once more.
 - **Each call reads the whole zone.** That's fine for a personal to-do list. If it grows large, cache it with a sync token.
 
 ## How it maps to the app's data
@@ -107,11 +107,11 @@ npm test
 npm run e2e
 ```
 
-`npm test` runs unit tests for the tools, protocol, dates and record encoding. `npm run e2e` runs the real Worker under `wrangler dev` against a mock CloudKit ([`test/e2e/mock-cloudkit.mjs`](test/e2e/mock-cloudkit.mjs)) and drives the full OAuth flow and every tool. The mock enforces single-use tokens the way Apple documents them.
+`npm test` runs unit tests for the tools, protocol, dates and record encoding. `npm run e2e` runs the real Worker under `wrangler dev` against a mock CloudKit ([`test/e2e/mock-cloudkit.mjs`](test/e2e/mock-cloudkit.mjs)) and drives the full OAuth flow and every tool. The mock enforces single-use tokens the way Apple documents them, checks change tags on updates, and refuses any delete.
 
 ## Not yet verified against Apple
 
 The mock follows Apple's documentation, but these points can only be confirmed against real iCloud. They're the first things to check if something fails:
 
 - **Where the rotated token arrives.** Apple says every response carries a new web-auth token and the old one stops working, but not which field holds it. `rotatedToken` in `src/cloudkit.ts` checks the body (`ckWebAuthToken`, `ckSession`) and any matching header. If calls start failing with "reconnect" after the first one, `npx wrangler tail` logs the response header *names* (never values) to show where it went.
-- **Devices importing Claude's records.** A record created over the web API must look exactly like one the app wrote. The server copies field types, including whether relationships are strings or references, from your existing records. After the first `create_todo`, check that the to-do appears on a device.
+- **Devices importing Claude's records.** A record created over the web API must look exactly like one the app wrote. The server copies field types, including whether relationships are strings or references, from your existing records. After the first `create_todo`, check that the to-do appears on a device, and after the first `cancel_todo`, that it moves to the Logbook there.
