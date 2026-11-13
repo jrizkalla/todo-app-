@@ -1,4 +1,5 @@
 import { CloudKitAuthError, CloudKitError } from "./cloudkit";
+import { readLimited } from "./gate";
 import { ToolError, type TodoTools, toolDefinitions, toolNames } from "./tools";
 
 // The Model Context Protocol over Streamable HTTP, statelessly: one JSON-RPC
@@ -101,12 +102,12 @@ export async function handleMCPRequest(request: Request, tools: TodoTools): Prom
     // this server has neither, which the spec allows.
     return new Response("Only POST is supported.", { status: 405, headers: { Allow: "POST" } });
   }
-  const length = Number(request.headers.get("content-length") ?? "0");
-  if (length > 1_000_000) return new Response("Body too large.", { status: 413 });
+  const body = await readLimited(request);
+  if (!body) return new Response("Body too large.", { status: 413 });
 
   let message: unknown;
   try {
-    message = await request.json();
+    message = JSON.parse(new TextDecoder().decode(body));
   } catch {
     return Response.json(failure(null, -32700, "Parse error: the body is not JSON."), { status: 400 });
   }

@@ -27,6 +27,15 @@ What the server can't see is *which* Claude account is connecting, because Claud
 
 Tokens, codes and client secrets are stored only as hashes. The CloudKit session lives in a Durable Object, not in KV or the OAuth grant.
 
+### What a stranger can make it spend
+
+The OAuth endpoints answer anyone, so what they do for someone who has proven nothing is bounded ([`src/gate.ts`](src/gate.ts)):
+
+- **Registrations and consent pages draw on a daily budget**: 300 a day in all, 40 from one address (an IPv6 /64 counts as one). Each writes to KV, and the free plan's daily KV write allowance is small. Without the budget, a loop of anonymous requests could use it up and stop your token refreshes. Past the budget those requests get a 429 until midnight UTC. An existing connection keeps working and refreshing. Only *new* connections wait, so if you ever see "Too many connection attempts today" while reconnecting, someone spent the budget.
+- **Client metadata is fetched only from Claude's hosts.** A client id that is a URL makes the server fetch it. Any URL not on a host in `ALLOWED_REDIRECT_URIS` is refused without a fetch.
+- **Request bodies are capped at 1 MB**, counted as they arrive, not by `Content-Length`.
+- **Note assets are fetched only from iCloud's asset hosts** (`*.icloud-content.com`), never wherever a record points.
+
 ## Setup
 
 You need a Cloudflare account (the free plan is enough) and access to the app's container in [CloudKit Console](https://icloud.developer.apple.com/dashboard), the same Apple Developer membership the app's iCloud sync uses.
@@ -114,4 +123,5 @@ npm run e2e
 The mock follows Apple's documentation, but these points can only be confirmed against real iCloud. They're the first things to check if something fails:
 
 - **Where the rotated token arrives.** Apple says every response carries a new web-auth token and the old one stops working, but not which field holds it. `rotatedToken` in `src/cloudkit.ts` checks the body (`ckWebAuthToken`, `ckSession`) and any matching header. If calls start failing with "reconnect" after the first one, `npx wrangler tail` logs the response header *names* (never values) to show where it went.
+- **Where long notes are downloaded from.** A note too long for a record is stored as an asset, and the server downloads it only from `*.icloud-content.com`. If a long note reads as empty, `npx wrangler tail` logs the host that was skipped. Add it to `isAssetURL` in `src/cloudkit.ts` if it is Apple's.
 - **Devices importing Claude's records.** A record created over the web API must look exactly like one the app wrote. The server copies field types, including whether relationships are strings or references, from your existing records. After the first `create_todo`, check that the to-do appears on a device, and after the first `cancel_todo`, that it moves to the Logbook there.

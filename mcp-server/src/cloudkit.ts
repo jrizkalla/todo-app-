@@ -201,6 +201,62 @@ export class CloudKitGateway extends DurableObject<Env> {
     }
     return todoIDs.filter((id) => found.has(id.toUpperCase()));
   }
+
+  // MARK: Anonymous budget
+
+  private budget?: AnonymousBudget;
+
+  /**
+   * Count one registration or consent request from `address` against today's
+   * budget (see gate.ts). "limited" is this address's share used up; "spent"
+   * is the whole day's.
+   *
+   * Kept here rather than in KV because KV writes are what it protects, and
+   * because a counter has to read its own last write.
+   */
+  async admitAnonymous(address: string): Promise<"ok" | "limited" | "spent"> {
+    const day = new Date().toISOString().slice(0, 10);
+    if (!this.budget) {
+      const stored = await this.ctx.storage.get<AnonymousBudget>("anonymousBudget");
+      this.budget ??= stored ?? { day, total: 0, byAddress: {} };
+    }
+    if (this.budget.day !== day) this.budget = { day, total: 0, byAddress: {} };
+    const budget = this.budget;
+    if (budget.total >= ANONYMOUS_DAILY_LIMIT) return "spent";
+    if ((budget.byAddress[address] ?? 0) >= ANONYMOUS_DAILY_LIMIT_PER_ADDRESS) return "limited";
+    budget.total += 1;
+    budget.byAddress[address] = (budget.byAddress[address] ?? 0) + 1;
+    await this.ctx.storage.put("anonymousBudget", budget);
+    return "ok";
+  }
+}
+
+/**
+ * Registrations and consent requests admitted per UTC day, in all and from
+ * one address. Each costs at most one KV write, so the total bounds what
+ * strangers can take from the day's KV write allowance; connecting once uses
+ * three.
+ */
+export const ANONYMOUS_DAILY_LIMIT = 300;
+export const ANONYMOUS_DAILY_LIMIT_PER_ADDRESS = 40;
+
+interface AnonymousBudget {
+  day: string;
+  total: number;
+  byAddress: Record<string, number>;
+}
+
+/**
+ * Whether `downloadURL` is on iCloud's asset hosts — the only place an
+ * asset's contents are fetched from.
+ */
+export function isAssetURL(downloadURL: string): boolean {
+  try {
+    const url = new URL(downloadURL);
+    return url.protocol === "https:" && /(^|\.)icloud-content\.com(\.cn)?$/.test(url.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
 }
 
 export function constantTimeEqual(a: string, b: string): boolean {
@@ -220,6 +276,7 @@ export interface Gateway {
   hasSession(): Promise<boolean>;
   recordCreation(todoID: string): Promise<void>;
   createdByClaude(todoIDs: string[]): Promise<string[]>;
+  admitAnonymous(address: string): Promise<"ok" | "limited" | "spent">;
 }
 
 /**
@@ -334,6 +391,16 @@ export function cloudKitBackend(env: Env): TodoStoreBackend {
     createdByClaude: (todoIDs) => stub.createdByClaude(todoIDs),
 
     async fetchAsset(downloadURL) {
+      // The URL comes out of a record, so it is data: fetched only from
+      // iCloud's asset hosts, never wherever a record happens to point.
+      if (!isAssetURL(downloadURL)) {
+        let host = "an unreadable URL";
+        try {
+          host = new URL(downloadURL).host;
+        } catch {}
+        console.warn("Skipped a notes asset that is not on an iCloud asset host:", host);
+        return undefined;
+      }
       const response = await fetch(downloadURL.replace("${f}", "asset"));
       return response.ok ? response.text() : undefined;
     },

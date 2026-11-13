@@ -215,4 +215,36 @@ console.log("one connection at a time");
   check("an ended iCloud session tells Claude to reconnect", expired.isError && /reconnect/i.test(expired.content[0].text), JSON.stringify(expired));
 }
 
+console.log("what a stranger can make the server spend");
+{
+  const verifier3 = b64url(crypto.randomBytes(32));
+  const last = await authorize(claude.client_id, "_owner123", { verifier: verifier3 });
+  const live = (await exchange(claude.client_id, new URL(last.location).searchParams.get("code"), verifier3)).body;
+
+  const big = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping", params: { pad: "x".repeat(1_500_000) } });
+  const chunked = await fetch(`${BASE}/mcp`, {
+    method: "POST", duplex: "half",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${live.access_token}` },
+    body: new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(big)); c.close(); } }),
+  });
+  check("an oversized body is refused even without a Content-Length", chunked.status === 413, `status ${chunked.status}`);
+
+  const evil = encodeURIComponent("https://evil.example/client.json");
+  const foreign = await fetch(`${BASE}/authorize?response_type=code&client_id=${evil}&redirect_uri=${encodeURIComponent(CLAUDE)}`, { redirect: "manual" });
+  check("a client metadata URL on another host is refused unfetched", foreign.status === 400 && (await foreign.json()).error === "invalid_client");
+  const foreignToken = await fetch(`${BASE}/token`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: `grant_type=refresh_token&refresh_token=x&client_id=${evil}` });
+  check("…at the token endpoint too", foreignToken.status === 400 && (await foreignToken.json()).error === "invalid_client");
+
+  // Registrations draw on a daily budget; everything here comes from one address.
+  const statuses = [];
+  for (let i = 0; i < 60; i++) statuses.push((await register([CLAUDE])).status);
+  const admitted = statuses.filter((status) => status === 201).length;
+  check("anonymous registrations stop at the daily budget", admitted > 0 && admitted < 60 && statuses.at(-1) === 429, `${admitted} admitted, last ${statuses.at(-1)}`);
+  const consent = await fetch(`${BASE}/authorize?response_type=code&client_id=${claude.client_id}&redirect_uri=${encodeURIComponent(CLAUDE)}`, { redirect: "manual" });
+  check("…and so do consent pages", consent.status === 429 && Number(consent.headers.get("retry-after")) > 0);
+  check("…while the existing connection keeps working", (await mcp(live.access_token, "ping", {})).status === 200);
+  const refreshed = await fetch(`${BASE}/token`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: live.refresh_token, client_id: claude.client_id }) });
+  check("…and can still refresh its token", refreshed.status === 200, `status ${refreshed.status}`);
+}
+
 console.log(`\n${passed} checks passed`);

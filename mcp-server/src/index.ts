@@ -2,6 +2,7 @@ import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { appleCallback, showConsent, submitConsent } from "./auth";
 import { cloudKitBackend } from "./cloudkit";
 import { type Env, allowedRedirectURIs } from "./env";
+import { refuseForeignClient, refuseOverBudget } from "./gate";
 import { handleMCPRequest } from "./mcp";
 import { TodoTools } from "./tools";
 
@@ -85,6 +86,15 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const problem = configurationProblem(env);
     if (problem) return new Response(`This server is not configured: ${problem}\n`, { status: 503 });
+
+    // Everything but /mcp answers strangers, so what they can make it spend
+    // is bounded before the OAuth library sees the request. /mcp is behind
+    // the library's token check and limits its own body.
+    const url = new URL(request.url);
+    if (url.pathname !== "/mcp" && !url.pathname.startsWith("/mcp/")) {
+      const refused = (await refuseForeignClient(request, url, env)) ?? (await refuseOverBudget(request, url, env));
+      if (refused) return refused;
+    }
     return provider(env).fetch(request, env, ctx);
   },
 } satisfies ExportedHandler<Env>;
