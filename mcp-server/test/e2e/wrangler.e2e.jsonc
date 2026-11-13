@@ -1,0 +1,23 @@
+// Local end-to-end configuration: the real Worker, pointed at a mock CloudKit
+// on localhost. Differs from ../../wrangler.jsonc only where a local run must:
+// no `global_fetch_strictly_public`, which would forbid reaching the mock, and
+// localhost URLs. Run with `npm run e2e`.
+{
+  "name": "todo-mcp-e2e",
+  "main": "../../src/index.ts",
+  "compatibility_date": "2026-10-01",
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "e2e-oauth-kv" }],
+  "durable_objects": { "bindings": [{ "name": "CLOUDKIT", "class_name": "CloudKitGateway" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CloudKitGateway"] }],
+  "vars": {
+    "PUBLIC_URL": "http://localhost:8787",
+    "CLOUDKIT_CONTAINER": "iCloud.test.container",
+    "CLOUDKIT_ENVIRONMENT": "development",
+    "CLOUDKIT_API_URL": "http://localhost:8788/database/1",
+    "CLOUDKIT_API_TOKEN": "test-api-token",
+    "OWNER_USER_RECORD_NAME": "_owner123",
+    "TIME_ZONE": "America/Denver",
+    "WEEK_STARTS_ON_MONDAY": "false",
+    "ALLOWED_REDIRECT_URIS": "https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback"
+  }
+}

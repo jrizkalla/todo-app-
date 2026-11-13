@@ -1,0 +1,325 @@
+import { DurableObject } from "cloudflare:workers";
+import type { Env } from "./env";
+import { type CKRecord, ZONE_NAME } from "./records";
+
+// CloudKit Web Services, signed in as the owner.
+//
+// The private database can only be read with a user's web auth token, and
+// that token is single-use: Apple's documentation says every response carries
+// a new one and the one just sent stops working. Two consequences shape this
+// file:
+//
+// * The token lives in a Durable Object, not KV. KV is eventually consistent,
+//   so a token written after one call could still read as the old one on the
+//   next — which CloudKit would refuse.
+// * Calls run strictly one at a time, through `queue`. Two in flight would
+//   both send the same token, and whichever answered second would be holding
+//   a token the first already spent.
+//
+// The same object keeps the record of which to-dos Claude created, because the
+// delete rule depends on it and it must never read stale.
+
+const API = "https://api.apple-cloudkit.com/database/1";
+
+export interface CloudKitResult {
+  ok: boolean;
+  status: number;
+  body: any;
+  /** The owner must sign in again: there is no token, or Apple refused it. */
+  authRequired?: boolean;
+}
+
+/** A request to one CloudKit endpoint, relative to the private database. */
+export interface CloudKitCall {
+  method: "GET" | "POST";
+  /** e.g. `records/modify`, `changes/zone`, `users/current`. */
+  path: string;
+  body?: unknown;
+}
+
+/**
+ * Encode a web auth token for a query string.
+ *
+ * Apple asks for `+`, `/` and `=` to be percent-encoded; `encodeURIComponent`
+ * does that and everything else a token might contain.
+ */
+export function encodeToken(token: string): string {
+  return encodeURIComponent(token);
+}
+
+/** The private-database URL for `path`, carrying the API token and, if given, the web auth token. */
+export function cloudKitURL(env: Env, path: string, webAuthToken?: string): string {
+  const base = `${env.CLOUDKIT_API_URL || API}/${env.CLOUDKIT_CONTAINER}/${env.CLOUDKIT_ENVIRONMENT}/private/${path}`;
+  let url = `${base}?ckAPIToken=${encodeURIComponent(env.CLOUDKIT_API_TOKEN)}`;
+  if (webAuthToken) url += `&ckWebAuthToken=${encodeToken(webAuthToken)}`;
+  return url;
+}
+
+/**
+ * The replacement token in a response, if there is one.
+ *
+ * Apple documents *that* a response carries the next token but not *where*,
+ * and reports differ — so this looks in the JSON body under both names that
+ * have been seen (`ckWebAuthToken`, `ckSession`) and in any header whose name
+ * mentions the web auth token or session.
+ */
+export function rotatedToken(headers: Headers, body: unknown): string | undefined {
+  if (body && typeof body === "object") {
+    for (const key of ["ckWebAuthToken", "ckSession"]) {
+      const value = (body as Record<string, unknown>)[key];
+      if (typeof value === "string" && value.length > 0) return value;
+    }
+  }
+  for (const [name, value] of headers) {
+    const lower = name.toLowerCase();
+    if ((lower.includes("webauthtoken") || lower.includes("web-auth-token") || lower.includes("cksession")) && value) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+export function isAuthFailure(status: number, body: unknown): boolean {
+  const code = (body as { serverErrorCode?: unknown } | undefined)?.serverErrorCode;
+  return status === 421 || status === 401 || code === "AUTHENTICATION_REQUIRED" || code === "AUTHENTICATION_FAILED";
+}
+
+/**
+ * Ask CloudKit where the owner should sign in.
+ *
+ * An unauthenticated request for the current user is refused with a
+ * `redirectURL` to Apple's sign-in page; after signing in there, Apple sends
+ * the browser to the API token's sign-in callback with `ckWebAuthToken`.
+ */
+export async function signInURL(env: Env): Promise<string> {
+  const response = await fetch(cloudKitURL(env, "users/current"));
+  const body = (await response.json().catch(() => ({}))) as { redirectURL?: string; reason?: string };
+  if (!body.redirectURL) {
+    throw new Error(`CloudKit did not return a sign-in URL (HTTP ${response.status}${body.reason ? `: ${body.reason}` : ""}). Check CLOUDKIT_API_TOKEN, CLOUDKIT_CONTAINER and CLOUDKIT_ENVIRONMENT.`);
+  }
+  return body.redirectURL;
+}
+
+export class CloudKitGateway extends DurableObject<Env> {
+  private queue: Promise<unknown> = Promise.resolve();
+
+  /** Run `work` after every call already queued, never alongside one. */
+  private serialized<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(work, work);
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  /**
+   * Send one request with `token`, returning the result and the token to use
+   * next. Does not touch storage.
+   */
+  private async send(call: CloudKitCall, token: string): Promise<{ result: CloudKitResult; next?: string }> {
+    const response = await fetch(cloudKitURL(this.env, call.path, token), {
+      method: call.method,
+      headers: call.body === undefined ? undefined : { "Content-Type": "application/json" },
+      body: call.body === undefined ? undefined : JSON.stringify(call.body),
+    });
+    const text = await response.text();
+    let body: any = {};
+    try {
+      body = text ? JSON.parse(text) : {};
+    } catch {
+      body = { reason: text.slice(0, 500) };
+    }
+    const next = rotatedToken(response.headers, body);
+    if (!next) {
+      // Names only, never values: enough to see where Apple put the new
+      // token if this ever stops finding it.
+      console.log("CloudKit response carried no rotated token; headers:", [...response.headers.keys()].join(", "));
+    }
+    const authRequired = isAuthFailure(response.status, body);
+    return { result: { ok: response.ok && !authRequired, status: response.status, body, authRequired }, next };
+  }
+
+  /** Call CloudKit as the owner. */
+  async call(call: CloudKitCall): Promise<CloudKitResult> {
+    return this.serialized(async () => {
+      const token = await this.ctx.storage.get<string>("webAuthToken");
+      if (!token) return { ok: false, status: 421, body: {}, authRequired: true };
+
+      const { result, next } = await this.send(call, token);
+      if (result.authRequired) {
+        // The session ended (it lasts two weeks at most). Keep nothing that
+        // could be mistaken for a working token.
+        await this.ctx.storage.delete("webAuthToken");
+      } else if (next) {
+        await this.ctx.storage.put("webAuthToken", next);
+      }
+      return result;
+    });
+  }
+
+  /**
+   * Check a freshly issued token, and adopt it only if it belongs to the owner.
+   *
+   * The token arrives at a public callback URL, so anyone could present one
+   * for *their own* iCloud account. It replaces the stored token only when
+   * CloudKit says it is `expectedOwner`'s — otherwise it is dropped unused.
+   */
+  async verifyAndAdopt(token: string, expectedOwner: string): Promise<{ userRecordName?: string; adopted: boolean; error?: string }> {
+    return this.serialized(async () => {
+      const { result, next } = await this.send({ method: "GET", path: "users/current" }, token);
+      const userRecordName = typeof result.body?.userRecordName === "string" ? result.body.userRecordName : undefined;
+      if (!result.ok || !userRecordName) {
+        return { adopted: false, error: result.body?.reason ?? `HTTP ${result.status}` };
+      }
+      const adopted = expectedOwner !== "" && constantTimeEqual(userRecordName, expectedOwner);
+      if (adopted) await this.ctx.storage.put("webAuthToken", next ?? token);
+      return { userRecordName, adopted };
+    });
+  }
+
+  async hasSession(): Promise<boolean> {
+    return (await this.ctx.storage.get<string>("webAuthToken")) !== undefined;
+  }
+
+  // MARK: Ownership
+
+  /** Note that Claude created the to-do with this `uuid`. */
+  async recordCreation(todoID: string): Promise<void> {
+    await this.ctx.storage.put(`created:${todoID.toUpperCase()}`, Date.now());
+  }
+
+  /** Which of these to-do ids Claude created. */
+  async createdByClaude(todoIDs: string[]): Promise<string[]> {
+    if (todoIDs.length === 0) return [];
+    const keys = todoIDs.map((id) => `created:${id.toUpperCase()}`);
+    const found = new Set<string>();
+    // storage.get takes at most 128 keys at a time.
+    for (let i = 0; i < keys.length; i += 128) {
+      const batch = await this.ctx.storage.get(keys.slice(i, i + 128));
+      for (const key of batch.keys()) found.add(key.slice("created:".length));
+    }
+    return todoIDs.filter((id) => found.has(id.toUpperCase()));
+  }
+}
+
+export function constantTimeEqual(a: string, b: string): boolean {
+  const left = new TextEncoder().encode(a);
+  const right = new TextEncoder().encode(b);
+  let difference = left.length ^ right.length;
+  for (let i = 0; i < Math.max(left.length, right.length); i++) {
+    difference |= (left[i] ?? 0) ^ (right[i] ?? 0);
+  }
+  return difference === 0;
+}
+
+/** What callers use of the gateway over RPC. */
+export interface Gateway {
+  call(call: CloudKitCall): Promise<CloudKitResult>;
+  verifyAndAdopt(token: string, expectedOwner: string): Promise<{ userRecordName?: string; adopted: boolean; error?: string }>;
+  hasSession(): Promise<boolean>;
+  recordCreation(todoID: string): Promise<void>;
+  createdByClaude(todoIDs: string[]): Promise<string[]>;
+}
+
+/**
+ * The single gateway object: there is one owner, so one session.
+ *
+ * Typed as `Gateway` rather than the stub's generated RPC type, whose
+ * recursive serialization types are too deep for the compiler with a
+ * `body: any` in the result.
+ */
+export function gateway(env: Env): Gateway {
+  return env.CLOUDKIT.get(env.CLOUDKIT.idFromName("owner")) as unknown as Gateway;
+}
+
+// MARK: - Zone access
+
+export class CloudKitAuthError extends Error {
+  constructor() {
+    super("The connection to iCloud has expired. Disconnect and reconnect the TODO connector in Claude, and sign in with Apple again (tick “Keep me signed in” so it lasts two weeks).");
+  }
+}
+
+export class CloudKitError extends Error {}
+
+/** The operations the tools need, over a gateway. Split out so tests can fake it. */
+export interface TodoStoreBackend {
+  fetchRecords(recordTypes: string[]): Promise<CKRecord[]>;
+  createRecord(record: CKRecord): Promise<CKRecord>;
+  deleteRecord(recordName: string): Promise<void>;
+  recordCreation(todoID: string): Promise<void>;
+  createdByClaude(todoIDs: string[]): Promise<string[]>;
+  /** Download an asset's contents, for a long text field the mirror moved out of the record. */
+  fetchAsset(downloadURL: string): Promise<string | undefined>;
+}
+
+export function cloudKitBackend(env: Env): TodoStoreBackend {
+  const stub = gateway(env);
+  const zoneID = { zoneName: ZONE_NAME };
+
+  async function call(call: CloudKitCall): Promise<any> {
+    const result = await stub.call(call);
+    if (result.authRequired) throw new CloudKitAuthError();
+    if (!result.ok) {
+      const reason = result.body?.reason ?? result.body?.serverErrorCode ?? `HTTP ${result.status}`;
+      throw new CloudKitError(`iCloud refused the request: ${reason}`);
+    }
+    return result.body;
+  }
+
+  return {
+    async fetchRecords(recordTypes) {
+      // Zone changes from no sync token is "everything in the zone". Unlike a
+      // query, it needs no queryable indexes — and the mirror's record types
+      // have none, since the app itself never queries CloudKit.
+      const records: CKRecord[] = [];
+      let syncToken: string | undefined;
+      for (let page = 0; page < 200; page++) {
+        const body = await call({
+          method: "POST",
+          path: "changes/zone",
+          body: {
+            zones: [{ zoneID, ...(syncToken ? { syncToken } : {}), desiredRecordTypes: recordTypes, resultsLimit: 200 }],
+          },
+        });
+        const zone = body?.zones?.[0];
+        if (zone?.serverErrorCode) throw new CloudKitError(`iCloud refused the zone read: ${zone.reason ?? zone.serverErrorCode}`);
+        for (const record of (zone?.records ?? []) as CKRecord[]) {
+          if (!record.deleted && (!record.recordType || recordTypes.includes(record.recordType))) records.push(record);
+        }
+        if (!zone?.moreComing) return records;
+        syncToken = zone.syncToken;
+      }
+      throw new CloudKitError("The iCloud zone is too large to read in one go.");
+    },
+
+    async createRecord(record) {
+      const body = await call({
+        method: "POST",
+        path: "records/modify",
+        body: { zoneID, atomic: true, operations: [{ operationType: "create", record }] },
+      });
+      const saved = body?.records?.[0] as CKRecord | undefined;
+      if (!saved || saved.serverErrorCode) {
+        throw new CloudKitError(`iCloud did not save the to-do: ${saved?.reason ?? saved?.serverErrorCode ?? "no record returned"}`);
+      }
+      return saved;
+    },
+
+    async deleteRecord(recordName) {
+      const body = await call({
+        method: "POST",
+        path: "records/modify",
+        body: { zoneID, atomic: true, operations: [{ operationType: "forceDelete", record: { recordName } }] },
+      });
+      const result = body?.records?.[0] as CKRecord | undefined;
+      if (result?.serverErrorCode) throw new CloudKitError(`iCloud did not delete the to-do: ${result.reason ?? result.serverErrorCode}`);
+    },
+
+    recordCreation: (todoID) => stub.recordCreation(todoID),
+    createdByClaude: (todoIDs) => stub.createdByClaude(todoIDs),
+
+    async fetchAsset(downloadURL) {
+      const response = await fetch(downloadURL.replace("${f}", "asset"));
+      return response.ok ? response.text() : undefined;
+    },
+  };
+}

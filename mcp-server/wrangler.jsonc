@@ -1,0 +1,47 @@
+// The TODO app's remote MCP server, for Claude.
+//
+// Setup and deployment are in README.md. Values marked SET ME must be filled
+// in before deploying; secrets are set with `wrangler secret put`, never here.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "todo-mcp",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-01",
+  // Required by the OAuth library for Client ID Metadata Documents: outbound
+  // fetches of a client's metadata must not be routable to private origins.
+  "compatibility_flags": ["global_fetch_strictly_public"],
+
+  "kv_namespaces": [
+    // OAuth clients, grants and tokens (hashed). Create with
+    // `npx wrangler kv namespace create OAUTH_KV` and paste the id here.
+    { "binding": "OAUTH_KV", "id": "SET ME" }
+  ],
+
+  "durable_objects": {
+    "bindings": [{ "name": "CLOUDKIT", "class_name": "CloudKitGateway" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CloudKitGateway"] }],
+
+  "vars": {
+    // This Worker's public origin, no trailing slash — the workers.dev URL
+    // `wrangler deploy` prints, or a custom domain.
+    "PUBLIC_URL": "SET ME",
+
+    "CLOUDKIT_CONTAINER": "iCloud.johnrizkalla.app.todo",
+    // Builds run from Xcode sync to "development"; App Store / TestFlight
+    // builds sync to "production".
+    "CLOUDKIT_ENVIRONMENT": "development",
+
+    // How dates are read and written, matching the Mac's settings.
+    "TIME_ZONE": "America/Denver",
+    "WEEK_STARTS_ON_MONDAY": "false",
+
+    // The only OAuth redirect URIs allowed to receive tokens: Claude's.
+    "ALLOWED_REDIRECT_URIS": "https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback"
+  }
+
+  // Secrets (wrangler secret put <NAME>):
+  //   CLOUDKIT_API_TOKEN      API token from CloudKit Console, sign-in callback set to
+  //                           <PUBLIC_URL>/apple/callback
+  //   OWNER_USER_RECORD_NAME  Your iCloud user record name; the first sign-in shows it.
+}

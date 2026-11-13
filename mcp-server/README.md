@@ -1,0 +1,117 @@
+# TODO MCP server
+
+A remote [MCP](https://modelcontextprotocol.io) server that lets Claude read and add to-dos in the TODO app. It runs on Cloudflare Workers and reaches your data through **CloudKit Web Services** (the HTTP API that CloudKit JS wraps), signed in to your iCloud account. It works whether or not any of your devices is on: Claude reads and writes iCloud, and your devices pick up changes the next time they sync.
+
+## What Claude can do
+
+| Tool | |
+|---|---|
+| `list_todos` | Every to-do with all its metadata, filtered by list (inbox, today, this week, logbook…), space, project, or text |
+| `get_todo` | One to-do, with its subtasks and parent chain |
+| `list_spaces` | Spaces and their projects, for filing new to-dos |
+| `create_todo` | **One** to-do per call. There is no bulk form, unknown arguments are rejected, and JSON-RPC batches are refused |
+| `delete_todo` | Only to-dos Claude created through this server, and only if you haven't added subtasks or reminders to them |
+
+Claude cannot edit, complete, or move anything, and cannot delete your to-dos.
+
+## Who can connect
+
+Access requires all of these:
+
+1. **Claude's OAuth callback.** Clients may only register or authorize with `https://claude.ai/api/mcp/auth_callback` or `https://claude.com/api/mcp/auth_callback` (`ALLOWED_REDIRECT_URIS`), so codes and tokens can only be delivered to Claude.
+2. **Your consent**, on a page the OAuth library binds to your browser so it can't be forged or framed.
+3. **Your Apple ID.** You sign in to iCloud with Apple, and the server checks that the signed-in account's user record name is `OWNER_USER_RECORD_NAME`. Any other Apple ID is refused, and its token is thrown away unused.
+4. **One connection at a time.** Each successful connection revokes every earlier one.
+
+What the server can't see is *which* Claude account is connecting, because Claude doesn't tell it. Access is bound to whoever can sign in to your Apple ID, and connecting your Claude account disconnects any other.
+
+Tokens, codes and client secrets are stored only as hashes. The CloudKit session lives in a Durable Object, not in KV or the OAuth grant.
+
+## Setup
+
+You need a Cloudflare account (the free plan is enough) and access to the app's container in [CloudKit Console](https://icloud.developer.apple.com/dashboard), the same Apple Developer membership the app's iCloud sync uses.
+
+Run everything from this directory:
+
+```bash
+cd mcp-server && npm install
+```
+
+### 1. Deploy once to get the URL
+
+```bash
+npx wrangler login
+```
+
+```bash
+npx wrangler kv namespace create OAUTH_KV
+```
+
+Paste the printed `id` into `wrangler.jsonc` under `kv_namespaces`, then deploy:
+
+```bash
+npx wrangler deploy
+```
+
+It prints the Worker's URL, like `https://todo-mcp.<your-subdomain>.workers.dev`. Set that as `PUBLIC_URL` in `wrangler.jsonc` (no trailing slash). Until that and the API token are set, the Worker answers every request with a 503 that says what's missing.
+
+### 2. Create the CloudKit API token
+
+In CloudKit Console, open **iCloud.johnrizkalla.app.todo** → **Development** (or Production, see below) → **Tokens & Keys** → **API Tokens** → **+**:
+
+- **Sign in Callback:** URL Redirect, `<PUBLIC_URL>/apple/callback`
+- **Allowed Origins:** any domain. The server calls CloudKit server-side, so there's no browser origin to restrict.
+
+Store the token as a secret and deploy again:
+
+```bash
+npx wrangler secret put CLOUDKIT_API_TOKEN
+```
+
+```bash
+npx wrangler deploy
+```
+
+### 3. Connect Claude
+
+In Claude, go to **Settings → Connectors → Add custom connector** and enter `<PUBLIC_URL>/mcp`. Claude opens the consent page. Choose **Continue with Apple** and sign in. Tick **Keep me signed in**, otherwise the session lasts only 30 minutes.
+
+The first time, no owner is configured, so the server admits nobody and instead shows your iCloud **user record name**. Set it:
+
+```bash
+npx wrangler secret put OWNER_USER_RECORD_NAME
+```
+
+Then connect again from Claude. From then on only that Apple ID is accepted.
+
+## Things to know
+
+- **Reconnect every two weeks.** Apple's web sign-in lasts at most two weeks (with "Keep me signed in"). When it ends, the tools tell Claude to reconnect. Disconnect and reconnect the connector and sign in again.
+- **Development vs. production.** Builds you run from Xcode sync to CloudKit's *development* environment, which is the default here. If you install from TestFlight or the App Store, set `CLOUDKIT_ENVIRONMENT` to `production` and create the API token in the Production environment.
+- **Time zone.** Dates are read and written in `TIME_ZONE` (America/Denver, from your Mac). Set `WEEK_STARTS_ON_MONDAY` to match the app's setting.
+- **Lists are close to, not identical to, the app's.** The app's list rules live in Swift. Here, "today" is work scheduled or due today plus anything overdue, "anytime" is filed work with no date, and Focus filters don't apply. `list_todos` documents each list for Claude.
+- **Deletes can't be undone** from the app, because they happen in iCloud, not on a device.
+- **Each call reads the whole zone.** That's fine for a personal to-do list. If it grows large, cache it with a sync token.
+
+## How it maps to the app's data
+
+SwiftData syncs through `NSPersistentCloudKitContainer`, which stores each model as a `CD_<Entity>` record in the private database's `com.apple.coredata.cloudkit.zone`, with fields named `CD_<property>`. [`src/records.ts`](src/records.ts) is the only file that knows those names. **If you add, rename or remove a stored property on `Todo`, `Space` or `Reminder`, update it there.** A new non-optional property in particular must be written by `encodeNewTodo`, or devices may fail to import to-dos Claude creates.
+
+## Development
+
+```bash
+npm test
+```
+
+```bash
+npm run e2e
+```
+
+`npm test` runs unit tests for the tools, protocol, dates and record encoding. `npm run e2e` runs the real Worker under `wrangler dev` against a mock CloudKit ([`test/e2e/mock-cloudkit.mjs`](test/e2e/mock-cloudkit.mjs)) and drives the full OAuth flow and every tool. The mock enforces single-use tokens the way Apple documents them.
+
+## Not yet verified against Apple
+
+The mock follows Apple's documentation, but these points can only be confirmed against real iCloud. They're the first things to check if something fails:
+
+- **Where the rotated token arrives.** Apple says every response carries a new web-auth token and the old one stops working, but not which field holds it. `rotatedToken` in `src/cloudkit.ts` checks the body (`ckWebAuthToken`, `ckSession`) and any matching header. If calls start failing with "reconnect" after the first one, `npx wrangler tail` logs the response header *names* (never values) to show where it went.
+- **Devices importing Claude's records.** A record created over the web API must look exactly like one the app wrote. The server copies field types, including whether relationships are strings or references, from your existing records. After the first `create_todo`, check that the to-do appears on a device.
