@@ -25,17 +25,17 @@ struct AISummaryView : View {
     /// the same text, so a conversation about it is still valid.
     @State private var summaryGeneration = 0
 
-    /// Whether the cards are up. At rest the screen is the wallpaper, a
-    /// greeting, and a word on how the day is going; swiping up brings the
-    /// cards over a blurred backdrop.
-    @State private var isRevealed = false
-    /// How far the finger has dragged the resting screen, in points (negative
-    /// is up). Live only while the drag is under way.
-    @State private var restingDrag: CGFloat = 0
-    /// How far the cards are pulled down past their top, in points. Pulling
-    /// far enough and letting go puts them away.
-    @State private var pullDown: CGFloat = 0
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// How far the content has scrolled, in points from its top. The resting
+    /// screen is the first screenful of the scroll view, so this runs from 0 at
+    /// rest to `pageHeight` with the cards at the top of the screen.
+    @State private var scrollOffset: CGFloat = 0
+    /// The visible height of the scroll view: one resting screen.
+    @State private var pageHeight: CGFloat = 0
+    /// `scrollOffset` when the finger went down, so a release can tell which
+    /// way the user meant to go. See `RestingPageSnap`.
+    @State private var scrollStart: CGFloat = 0
+    /// Drives the scroll view for the label's tap and the escape gesture.
+    @State private var scrollPosition = ScrollPosition()
     
     @Query private var savedSummaries: [SavedAISummary]
 
@@ -73,45 +73,17 @@ struct AISummaryView : View {
 
     // MARK: Reveal
 
-    /// Drag needed to bring the cards fully up.
-    private let revealDistance: CGFloat = 260
-    /// Pull past the top of the cards that puts them away on release.
-    private let dismissThreshold: CGFloat = 90
-
-    /// 0 at rest, 1 with the cards up; in between while a drag is under way.
-    ///
-    /// Derived from the finger rather than stored, so the backdrop, the cards,
-    /// and the resting text all move together and a release animates them all
-    /// from wherever the finger let go.
+    /// 0 at rest, 1 with the cards up, read straight off the scroll position
+    /// so the blur and the fades track the finger exactly.
     private var revealProgress: Double {
-        if isRevealed {
-            // Pulling the cards down eases them back toward rest, so the
-            // gesture that puts them away is visible before it commits.
-            return 1 - min(max(pullDown / (dismissThreshold * 2.5), 0), 1)
-        }
-        return min(max(-restingDrag / revealDistance, 0), 1)
+        guard pageHeight > 0 else { return 0 }
+        return min(max(scrollOffset / pageHeight, 0), 1)
     }
 
     private func setRevealed(_ revealed: Bool) {
         withAnimation(Theme.Animation.panel) {
-            isRevealed = revealed
-            restingDrag = 0
+            scrollPosition.scrollTo(y: revealed ? pageHeight : 0)
         }
-    }
-
-    /// Swipe up anywhere on the resting screen. The bottom label is where it
-    /// is invited, but a swipe that starts a little higher means the same.
-    private var revealGesture: some Gesture {
-        DragGesture(minimumDistance: 12)
-            .onChanged { value in
-                // Downward drags have nothing to reveal; let them sit still
-                // rather than pulling the wallpaper off the screen.
-                restingDrag = min(value.translation.height, 0)
-            }
-            .onEnded { value in
-                let flung = -value.predictedEndTranslation.height > revealDistance
-                setRevealed(flung || revealProgress > 0.4)
-            }
     }
 
     /// Load today's events for the inline calendar.
@@ -256,39 +228,39 @@ struct AISummaryView : View {
         }
     }
 
-    /// The wallpaper at rest: a greeting at the top and, over a blur that
-    /// fades in at the bottom, a word on how the day is going.
+    /// The first screenful of the scroll view: the greeting at the top and a
+    /// word on how the day is going at the bottom, straight on the wallpaper.
+    ///
+    /// Scrolled like everything below it, rather than driven by a gesture of
+    /// its own, so swiping up has real scroll physics: the content follows the
+    /// finger, carries momentum, and settles where `RestingPageSnap` puts it.
     ///
     /// In a `TimelineView` so the greeting turns from afternoon to evening, and
     /// the count follows midnight, without waiting for an unrelated redraw.
-    private var restingScreen: some View {
+    private var restingPage: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
-            let progress = revealProgress
-
             VStack(spacing: 0) {
-                Text(greeting)
-                    .font(.largeTitle)
-                    .restingTextStyle()
+                GlassText(greeting, size: greetingSize)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal)
                     .padding(.top, 10)
-                    .opacity(1 - progress)
-                    .offset(y: reduceMotion ? 0 : -40 * progress)
+                    .accessibilityAddTraits(.isHeader)
 
                 Spacer(minLength: 0)
 
                 Button {
                     setRevealed(true)
                 } label: {
-                    VStack(spacing: 6) {
-                        Image(systemName: "chevron.up")
+                    VStack(spacing: 10) {
+                        GlassChevron()
+                            .frame(width: 34, height: 12)
+                            .accessibilityHidden(true)
                         TodayStatusLabel(
                             day: settings.calendar.startOfDay(for: context.date),
-                            calendar: settings.calendar
+                            calendar: settings.calendar,
+                            size: statusSize
                         )
                     }
-                    .font(.title2)
-                    .restingTextStyle()
                     .padding(.horizontal, 24)
                     .padding(.vertical, 12)
                     .contentShape(Rectangle())
@@ -296,86 +268,79 @@ struct AISummaryView : View {
                 .buttonStyle(.plain)
                 .accessibilityHint("Shows today's cards")
                 .padding(.bottom, 16)
-                // Rides a little way up with the finger, so the label reads as
-                // the thing being lifted.
-                .offset(y: reduceMotion ? 0 : restingDrag * 0.35)
-                .opacity(1 - progress)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(alignment: .bottom) {
-                // Fades in from clear so there is no edge where the blur
-                // begins; runs under the tab bar to the bottom of the screen.
-                Rectangle()
-                    .fill(.ultraThinMaterial)
-                    .environment(\.colorScheme, .dark)
-                    .mask {
-                        LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: 0),
-                                .init(color: .black.opacity(0.75), location: 0.55),
-                                .init(color: .black, location: 1),
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    }
-                    // Measured from the bottom of the screen, not of the safe
-                    // area: the fixed height sits inside a flexible frame that
-                    // runs under the tab bar, so the blur reaches the edge.
-                    .frame(height: 320)
-                    .frame(maxHeight: .infinity, alignment: .bottom)
-                    .ignoresSafeArea(edges: .bottom)
-                    .opacity(1 - progress)
-                    .allowsHitTesting(false)
-            }
-            .contentShape(Rectangle())
-            .gesture(revealGesture)
+            .opacity(1 - revealProgress)
         }
+        // Exactly one visible screen tall — the same `pageHeight` the snapping
+        // uses, so "cards up" lands with them at the top and the label sits on
+        // the bottom of the visible area at rest. Until the scroll view has
+        // reported it, `containerRelativeFrame` stands in, which measures the
+        // same visible height.
+        .modifier(PageHeight(height: pageHeight))
+    }
+
+    @ScaledMetric(relativeTo: .largeTitle) private var greetingSize: CGFloat = 36
+    @ScaledMetric(relativeTo: .title2) private var statusSize: CGFloat = 24
+
+    /// The blur at the bottom of the resting screen, under the status label.
+    ///
+    /// Fixed to the screen rather than scrolling with the label: it belongs to
+    /// the wallpaper, and gives way to the full blur as the cards come up.
+    private var restingBlur: some View {
+        Rectangle()
+            .fill(.ultraThinMaterial)
+            .environment(\.colorScheme, .dark)
+            .mask {
+                // Fades in from clear so there is no edge where it begins.
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0),
+                        .init(color: .black.opacity(0.75), location: 0.55),
+                        .init(color: .black, location: 1),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
+            // Measured from the bottom of the screen, not of the safe area:
+            // the fixed height sits inside a flexible frame that runs under
+            // the tab bar, so the blur reaches the edge.
+            .frame(height: 320)
+            .frame(maxHeight: .infinity, alignment: .bottom)
+            .ignoresSafeArea(edges: .bottom)
+            .allowsHitTesting(false)
     }
 
     /// The glance at the day — summary, weather, schedule, list — that the
     /// swipe brings up.
     private var cards: some View {
-        let progress = revealProgress
+        VStack(alignment: .leading, spacing: 0) {
+            // The greeting and the generated text are the one thing not
+            // on a card of its own, so they get their own glass panel
+            // rather than sitting on the photo.
+            summaryPanel
 
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                // The greeting and the generated text are the one thing not
-                // on a card of its own, so they get their own glass panel
-                // rather than sitting on the photo.
-                summaryPanel
+            // The cards stand on their own: they render from local data,
+            // so the glance at today's weather, schedule, and list is
+            // there immediately rather than waiting on the model.
+            Spacer().frame(height: 14)
 
-                // The cards stand on their own: they render from local data,
-                // so the glance at today's weather, schedule, and list is
-                // there immediately rather than waiting on the model.
-                Spacer().frame(height: 14)
+            VStack(spacing: 14) {
+                WeatherSummaryCard(forecast: weatherService.weather)
 
-                VStack(spacing: 14) {
-                    WeatherSummaryCard(forecast: weatherService.weather)
-
-                    dayCards
-                }
+                dayCards
             }
-            .padding([.leading, .trailing])
-            .padding(.bottom, 24)
-            .opacity(progress)
-            .offset(y: reduceMotion ? 0 : 160 * (1 - progress))
         }
-        .scrollContentBackground(.hidden)
-        // How far the content is pulled down past its top. Only the overscroll
-        // counts: scrolling down through the cards is not a request to leave.
-        .onScrollGeometryChange(for: CGFloat.self) { geometry in
-            -(geometry.contentOffset.y + geometry.contentInsets.top)
-        } action: { _, overscroll in
-            pullDown = max(overscroll, 0)
-        }
-        .onScrollPhaseChange { old, new in
-            guard isRevealed, old == .interacting, new != .interacting else { return }
-            if pullDown > dismissThreshold { setRevealed(false) }
-        }
-        .allowsHitTesting(isRevealed)
-        .accessibilityHidden(!isRevealed)
-        .accessibilityAction(.escape) { setRevealed(false) }
+        .padding([.leading, .trailing])
+        .padding(.bottom, 24)
+        // At least a screen tall. A short day's cards would otherwise leave
+        // the scroll view too little content to bring them to the top: it
+        // stops at its end, part-way through the resting screen, with the
+        // label still showing above the cards.
+        .frame(minHeight: pageHeight, alignment: .top)
+        // Fade in as they rise, so they arrive with the blur rather than
+        // sliding in over the bare wallpaper.
+        .opacity(revealProgress)
     }
 
     var body: some View {
@@ -390,11 +355,36 @@ struct AISummaryView : View {
                 .transition(.opacity)
                 .animation(Theme.Animation.panel, value: settings.summaryBackground)
 
-            cards
+            restingBlur
+                .opacity(1 - revealProgress)
 
-            if !isRevealed {
-                restingScreen
+            ScrollView {
+                VStack(spacing: 0) {
+                    restingPage
+                    cards
+                }
             }
+            .scrollContentBackground(.hidden)
+            // A scroll bar on the resting screen would be a stray line on the
+            // wallpaper.
+            .scrollIndicators(revealProgress < 1 ? .hidden : .automatic)
+            .scrollPosition($scrollPosition)
+            .scrollTargetBehavior(RestingPageSnap(pageHeight: pageHeight, start: scrollStart))
+            .onScrollGeometryChange(for: ScrollMetrics.self) { geometry in
+                ScrollMetrics(
+                    offset: geometry.contentOffset.y + geometry.contentInsets.top,
+                    // Already the visible height: the container excludes the
+                    // status and tab bar insets.
+                    page: geometry.containerSize.height
+                )
+            } action: { _, metrics in
+                scrollOffset = metrics.offset
+                pageHeight = metrics.page
+            }
+            .onScrollPhaseChange { _, phase in
+                if phase == .interacting { scrollStart = scrollOffset }
+            }
+            .accessibilityAction(.escape) { setRevealed(false) }
         }
         .task(id: settings.showCalendarEvents) { await loadEvents() }
         .task { await refreshSummary() }
@@ -494,32 +484,74 @@ struct AISummaryView : View {
 /// rest and the ring one swipe up count the same day.
 struct TodayStatusLabel: View {
     @Query private var fetched: [Todo]
+    var size: CGFloat
 
-    init(day: Date, calendar: Calendar = .current) {
+    init(day: Date, calendar: Calendar = .current, size: CGFloat) {
         _fetched = Query(
             TodoQueries.todayDescriptor(calendar: calendar, now: day, includeResolved: true)
         )
+        self.size = size
     }
 
     var body: some View {
         let segments = ProgressSegment.segments(for: TodoQueries.finish(fetched, for: .today))
         let done = segments.filter(\.isDone).count
 
-        Text(TodayStatus.phrase(done: done, total: segments.count))
-            .contentTransition(.numericText())
-            .animation(Theme.Animation.toggle, value: done)
-            .animation(Theme.Animation.toggle, value: segments.count)
+        GlassText(TodayStatus.phrase(done: done, total: segments.count), size: size)
     }
 }
 
-private extension View {
-    /// Text set straight on the wallpaper. The photo is shown as chosen, with
-    /// no dimming, so a soft shadow is what keeps white text readable on a
-    /// bright one.
-    func restingTextStyle() -> some View {
-        fontWeight(.medium)
-            .foregroundStyle(.white)
-            .shadow(color: .black.opacity(0.35), radius: 6, y: 1)
+private struct PageHeight: ViewModifier {
+    var height: CGFloat
+
+    func body(content: Content) -> some View {
+        if height > 0 {
+            content.frame(height: height)
+        } else {
+            content.containerRelativeFrame(.vertical)
+        }
+    }
+}
+
+private struct ScrollMetrics: Equatable {
+    var offset: CGFloat
+    var page: CGFloat
+}
+
+/// Where the Today screen comes to rest when a scroll is let go.
+///
+/// The first screenful is the resting screen, and nothing may stop halfway
+/// through it: a release there settles either at rest (offset 0) or with the
+/// cards up (offset `pageHeight`). Below that, the cards scroll freely.
+///
+/// Decided by which way the finger went from where it started (`start`), not
+/// by which end is nearer, so a short, deliberate swipe is enough — the same
+/// as the Lock Screen's.
+struct RestingPageSnap: ScrollTargetBehavior {
+    var pageHeight: CGFloat
+    var start: CGFloat
+
+    /// Share of a screen the content has to travel for a swipe to count.
+    private let commitFraction: CGFloat = 0.12
+
+    func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
+        guard pageHeight > 0 else { return }
+        let to = target.rect.minY
+        let commit = pageHeight * commitFraction
+
+        if start < pageHeight / 2 {
+            // From rest a swipe brings the cards up or it does not; it never
+            // throws on past them into the list.
+            target.rect.origin.y = to - start > commit ? pageHeight : 0
+        } else if to < pageHeight {
+            if start > pageHeight + 1 {
+                // A fling down from inside the list stops at its top, the way
+                // a list does; putting the cards away is a separate pull.
+                target.rect.origin.y = pageHeight
+            } else {
+                target.rect.origin.y = start - to > commit ? 0 : pageHeight
+            }
+        }
     }
 }
 
