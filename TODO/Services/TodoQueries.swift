@@ -13,6 +13,13 @@ enum ListDestination: Hashable, Codable {
     case logbook
     /// To-dos created today, newest first. The Recent tab's list.
     case recentlyAdded
+    /// One calendar day's work, for the Calendar tab's list of a day.
+    ///
+    /// Not a sidebar row: the calendar reaches days the sidebar has no name
+    /// for, and pages through them. Carries the start of the day — build it
+    /// with `forCalendarDay(_:calendar:)`, which also hands back Today and
+    /// Tomorrow for the days those lists already cover.
+    case day(Date)
     case space(UUID)
     case project(UUID)
 
@@ -26,6 +33,7 @@ enum ListDestination: Hashable, Codable {
         case .anytime: "Anytime"
         case .logbook: "Logbook"
         case .recentlyAdded: "Recently Added"
+        case .day(let date): date.formatted(.dateTime.weekday(.wide).month(.abbreviated).day())
         case .space: "Space"
         case .project: "Project"
         }
@@ -41,6 +49,7 @@ enum ListDestination: Hashable, Codable {
         case .anytime: "square.stack"
         case .logbook: "checkmark.circle"
         case .recentlyAdded: "clock"
+        case .day: "calendar"
         case .space: "folder"
         case .project: "list.bullet"
         }
@@ -50,10 +59,24 @@ enum ListDestination: Hashable, Codable {
     /// as "scheduled" inside it.
     var dateScope: ListDateScope {
         switch self {
-        case .today, .tomorrow: .day
+        case .today, .tomorrow, .day: .day
         case .thisWeek, .nextWeek: .range
         case .inbox, .anytime, .logbook, .recentlyAdded, .space, .project: .undated
         }
+    }
+
+    /// The list that shows `day`: Today and Tomorrow where those are the day,
+    /// so the calendar's list of today is the same Today the sidebar opens —
+    /// overdue work, sort and grouping included — and a plain day list
+    /// everywhere else.
+    static func forCalendarDay(_ day: Date, calendar: Calendar, now: Date = Date()) -> ListDestination {
+        let start = calendar.startOfDay(for: day)
+        let today = calendar.startOfDay(for: now)
+        if start == today { return .today }
+        if let tomorrow = calendar.date(byAdding: .day, value: 1, to: today), start == tomorrow {
+            return .tomorrow
+        }
+        return .day(start)
     }
 }
 
@@ -502,6 +525,35 @@ enum TodoQueries {
         let endOfTomorrow = startOfTomorrow.addingTimeInterval(24 * 3600)
         let focus = notHiddenByFocus
         let window = datedBetween(startOfTomorrow, endOfTomorrow)
+        let state = unresolvedUnless(includeResolved)
+        let template = notATemplate
+
+        var descriptor = FetchDescriptor<Todo>(
+            predicate: #Predicate<Todo> { todo in
+                focus.evaluate(todo) && window.evaluate(todo) && state.evaluate(todo)
+                    && template.evaluate(todo)
+            }
+        )
+        descriptor.prefetchRelated()
+        descriptor.sortBy = dateThenOrderSort
+        return descriptor
+    }
+
+    /// Everything due or scheduled on one day, for the Calendar tab's day list.
+    ///
+    /// Tomorrow's rule applied to any day: a single day's window with no
+    /// backward reach. Overdue work belongs to Today, which is the list the
+    /// calendar shows for today; any other day shows only what is dated onto
+    /// it, which is what a calendar page for that day means.
+    static func dayDescriptor(
+        on day: Date,
+        calendar: Calendar = .current,
+        includeResolved: Bool = false
+    ) -> FetchDescriptor<Todo> {
+        let start = calendar.startOfDay(for: day)
+        let end = calendar.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(24 * 3600)
+        let focus = notHiddenByFocus
+        let window = datedBetween(start, end)
         let state = unresolvedUnless(includeResolved)
         let template = notATemplate
 
@@ -1215,6 +1267,8 @@ enum TodoQueries {
             // Tomorrow has no backward reach to begin with — overdue work
             // belongs in Today — so the preference does not apply here.
             return tomorrowDescriptor(calendar: calendar, now: now, includeResolved: includeResolved)
+        case .day(let day):
+            return dayDescriptor(on: day, calendar: calendar, includeResolved: includeResolved)
         case .thisWeek:
             return thisWeekDescriptor(
                 calendar: calendar,
@@ -1277,7 +1331,7 @@ enum TodoQueries {
             return standingInTemplates(fetched)
                 .filterCycles()
                 .sorted(by: sortByDateThenOrder)
-        case .today, .tomorrow:
+        case .today, .tomorrow, .day:
             // No template pass: the dated descriptors exclude templates in the
             // fetch, since a schedule has no day to sit on.
             return fetched.filterCycles().sorted(by: sortByDateThenOrder)
@@ -1554,6 +1608,28 @@ enum TodoQueries {
             .filter { todo in
                 if let assigned = todo.assignedDate, assigned >= startOfTomorrow, assigned < endOfTomorrow { return true }
                 if let due = todo.dueDate, due >= startOfTomorrow, due < endOfTomorrow { return true }
+                return false
+            }
+            .filterTemplates()
+            .filter(includeResolved: includeResolved)
+            .filterCycles()
+            .sorted(by: sortByDateThenOrder)
+    }
+
+    /// Everything due or scheduled on `day`. The array twin of `dayDescriptor`.
+    static func day(
+        _ todos: [Todo],
+        on day: Date,
+        calendar: Calendar = .current,
+        includeResolved: Bool = false
+    ) -> [Todo] {
+        let start = calendar.startOfDay(for: day)
+        let end = calendar.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(24 * 3600)
+
+        return topLevel(todos)
+            .filter { todo in
+                if let assigned = todo.assignedDate, assigned >= start, assigned < end { return true }
+                if let due = todo.dueDate, due >= start, due < end { return true }
                 return false
             }
             .filterTemplates()

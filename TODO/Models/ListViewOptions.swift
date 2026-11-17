@@ -112,6 +112,9 @@ extension ListDestination {
         case .anytime: "anytime"
         case .logbook: "logbook"
         case .recentlyAdded: "recentlyAdded"
+        // Every day the calendar pages through shares one arrangement: they
+        // are one list seen a day at a time, not a list per date.
+        case .day: "day"
         case .space(let id): "space:\(id.uuidString)"
         case .project(let id): "project:\(id.uuidString)"
         }

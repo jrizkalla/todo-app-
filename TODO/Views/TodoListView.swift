@@ -40,6 +40,19 @@ struct TodoListView: View {
     /// for the callers that only ever build a list when it is showing.
     var isShowing: Bool = true
 
+    /// The day this list is a page of, when it is one page of the Calendar
+    /// tab's day pager. `nil` everywhere else, which changes nothing.
+    ///
+    /// A page shares its screen with the calendar's chrome and with the pages
+    /// either side of it, so it stands back from what a list on a screen of
+    /// its own owns: the title, since the calendar already names the day; the
+    /// toolbar and the search field, which there is one of per screen and so
+    /// only the page in front offers; and the sideways swipes on its rows,
+    /// because sideways is how the pager moves between days. In exchange it
+    /// lists the day's calendar events above its rows, the way Calendar's
+    /// list of a day does.
+    var calendarDay: Date? = nil
+
     /// This list's own answer to "show completed", when the user has given one.
     ///
     /// `nil` means the Settings preference stands. Held per *destination* —
@@ -81,7 +94,8 @@ struct TodoListView: View {
             createRequest: createRequest,
             capturedTodo: capturedTodo,
             windowID: windowID,
-            isShowing: isShowing
+            isShowing: isShowing,
+            calendarDay: calendarDay
         )
         .id(QueryIdentity(
             destination: destination,
@@ -194,6 +208,9 @@ private struct DestinationTodoList: View {
     /// Whether this list is on screen; see `TodoListView.isShowing`.
     var isShowing: Bool = true
 
+    /// See `TodoListView.calendarDay`.
+    var calendarDay: Date?
+
     /// Incremented by the app-wide create button. The list answers by adding a
     /// row here and focusing its title — see `createTodoInCurrentList`.
     ///
@@ -223,7 +240,8 @@ private struct DestinationTodoList: View {
         createRequest: Binding<Int>? = nil,
         capturedTodo: Binding<UUID?>? = nil,
         windowID: UUID? = nil,
-        isShowing: Bool = true
+        isShowing: Bool = true,
+        calendarDay: Date? = nil
     ) {
         self.destination = destination
         self.includeResolved = includeResolved
@@ -236,6 +254,7 @@ private struct DestinationTodoList: View {
         self.capturedTodo = capturedTodo
         self.windowID = windowID
         self.isShowing = isShowing
+        self.calendarDay = calendarDay
 
         _destinationTodos = Query(
             TodoQueries.descriptor(
@@ -323,7 +342,22 @@ private struct DestinationTodoList: View {
 
     @State private var importer = RemindersImporter.shared
 
+    /// The day's calendar events, on a calendar day page. Always empty
+    /// otherwise — see `TodoListView.calendarDay`.
+    @State private var dayEvents: [CalendarEvent] = []
+
     private var store: TodoStore { TodoStore(context: context) }
+
+    /// Whether this list is a page of the calendar's day pager.
+    private var isCalendarPage: Bool { calendarDay != nil }
+
+    /// Whether this list puts its items in the navigation bar.
+    ///
+    /// Always, for a list on a screen of its own — that is how it has always
+    /// behaved. A calendar page only while it is the page in front: its
+    /// neighbours are alive too, and each adding a Select button would put
+    /// three of them in the bar.
+    private var showsToolbar: Bool { !isCalendarPage || isShowing }
 
     /// Pending reminders only surface in the Inbox, which is where the spec
     /// says unorganized items collect — and not while searching, where the only
@@ -395,27 +429,38 @@ private struct DestinationTodoList: View {
                 focusedTodoID = captured
                 capturedTodo?.wrappedValue = nil
             }
-            .navigationTitle(title)
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.large)
-            #endif
-            .toolbar {toolbar}
+            // A calendar page leaves the title to the calendar, which names
+            // the day above it. Applied or not for the life of the view, never
+            // switched, so the list's identity does not depend on it.
+            .applying(if: !isCalendarPage) {
+                $0.navigationTitle(title)
+                #if os(iOS)
+                    .navigationBarTitleDisplayMode(.large)
+                #endif
+            }
+            .toolbar { if showsToolbar { toolbar } }
             // Pushed rather than presented: it is the same list seen another way,
             // so Back returns to the rows it was opened from.
-            .navigationDestination(item: $calendarRoute) { route in
-                CalendarView(
-                    selectedTodo: $calendarSelectedTodo,
-                    destination: route.destination,
-                    createRequest: createRequest,
-                    onShowList: { calendarRoute = nil },
-                    windowID: windowID,
-                    // The list underneath this one stands down while it is
-                    // pushed — see `isShowingList` — so the calendar takes over
-                    // the screen's commands, but only while the tab holding
-                    // both is itself the one on screen.
-                    isShowing: isShowing
-                )
-                .todoDetailSheet(selection: $calendarSelectedTodo)
+            //
+            // Not on a calendar page, which lives in a lazy pager — where
+            // SwiftUI ignores a navigation destination — and is a day list,
+            // which never offers a calendar of its own.
+            .applying(if: !isCalendarPage) {
+                $0.navigationDestination(item: $calendarRoute) { route in
+                    CalendarView(
+                        selectedTodo: $calendarSelectedTodo,
+                        destination: route.destination,
+                        createRequest: createRequest,
+                        onShowList: { calendarRoute = nil },
+                        windowID: windowID,
+                        // The list underneath this one stands down while it is
+                        // pushed — see `isShowingList` — so the calendar takes over
+                        // the screen's commands, but only while the tab holding
+                        // both is itself the one on screen.
+                        isShowing: isShowing
+                    )
+                    .todoDetailSheet(selection: $calendarSelectedTodo)
+                }
             }
             // Leaving the calendar takes its editor with it, so a sheet cannot
             // outlive the screen that raised it.
@@ -431,7 +476,14 @@ private struct DestinationTodoList: View {
     private func lifecycle(_ content: some View) -> some View {
         content
             // Visiting a list is what "viewing" means, so its dots clear on arrival.
-            .task(id: destination) { markVisibleAsViewed() }
+            //
+            // A calendar page counts as visited once it is the page in front:
+            // the pager builds the days either side before anyone can see them.
+            .task(id: ViewedTrigger(destination: destination, isVisible: !isCalendarPage || isShowing)) {
+                guard !isCalendarPage || isShowing else { return }
+                markVisibleAsViewed()
+            }
+            .task(id: dayEventsKey) { await loadDayEvents() }
             // Switching lists drops focus, so the keyboard never follows the user
             // to a screen they did not open it on. The query goes with it: a search
             // typed in one list has no meaning in the next.
@@ -683,6 +735,7 @@ private struct DestinationTodoList: View {
             .onDisappear { MultiSelectPresence.shared.setActive(false) }
             #if os(iOS)
             .toolbar {
+                if showsToolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     // The way in on a phone, where there are no modifier keys to
                     // say "and this one too". Toggles, so the same control is also
@@ -705,6 +758,7 @@ private struct DestinationTodoList: View {
                         )
                     }
                     .help("Select several to-dos to act on together")
+                }
                 }
             }
             #endif
@@ -749,11 +803,16 @@ private struct DestinationTodoList: View {
         listContent(sections, rows: rows)
             // Hidden by default and revealed by pulling the list down, so the
             // field costs nothing until it is wanted.
-            .pullDownSearchable(
-                text: $searchText,
-                prompt: searchPrompt,
-                isFocused: $isSearchFocused
-            )
+            //
+            // Not on a calendar page: its neighbours in the pager would each
+            // attach a field to the one navigation bar they share.
+            .applying(if: !isCalendarPage) {
+                $0.pullDownSearchable(
+                    text: $searchText,
+                    prompt: searchPrompt,
+                    isFocused: $isSearchFocused
+                )
+            }
     }
 
     private func listContent(_ sections: [ListSection], rows: [Todo]) -> some View {
@@ -774,7 +833,7 @@ private struct DestinationTodoList: View {
         let selected = selectedTodos(in: visibleTodos)
         if visibleTodos.isEmpty && isSearching {
             SearchEmptyState(query: searchText, scopeDescription: searchScopeDescription)
-        } else if visibleTodos.isEmpty && !showsPendingReminders {
+        } else if visibleTodos.isEmpty && !showsPendingReminders && dayEvents.isEmpty {
             // The project's own dates still belong on screen when it has no
             // to-dos yet: an empty project with a deadline is exactly the case
             // where the deadline is worth seeing.
@@ -792,6 +851,19 @@ private struct DestinationTodoList: View {
                     projectMetadataHeader
                         .listRowInsets(rowInsets)
                         .listRowSeparator(.hidden)
+                }
+
+                // A calendar page's events, above its to-dos, the way
+                // Calendar's list of a day reads. Read-only, like the events
+                // on the grid.
+                if !dayEvents.isEmpty && !isSearching {
+                    Section {
+                        ForEach(dayEvents) { event in
+                            CalendarEventRow(event: event)
+                                .listRowInsets(rowInsets)
+                                .listRowSeparator(.hidden)
+                        }
+                    }
                 }
 
                 // Waiting in the Reminders app, not yet copied here.
@@ -994,14 +1066,19 @@ private struct DestinationTodoList: View {
         #endif
         // Leading swipe schedules, which is the most common edit
         // after creating something.
+        //
+        // Not on a calendar page, for the reason swipe-to-select is off there:
+        // sideways is the pager's. "When" is still in the row's menu.
         .swipeActions(edge: .leading) {
-            Button {
-                focusedTodoID = nil
-                schedulingTodo = todo
-            } label: {
-                Label("When", systemImage: "calendar")
+            if !isCalendarPage {
+                Button {
+                    focusedTodoID = nil
+                    schedulingTodo = todo
+                } label: {
+                    Label("When", systemImage: "calendar")
+                }
+                .tint(.blue)
             }
-            .tint(.blue)
         }
     }
 
@@ -1078,7 +1155,9 @@ private struct DestinationTodoList: View {
         let id = todo.uuid
         row
             .todoSwipeToSelect(
-                isEnabled: focusedTodoID != id,
+                // Off on a calendar page, where a sideways swipe moves to the
+                // next day — see `TodoListView.calendarDay`.
+                isEnabled: focusedTodoID != id && !isCalendarPage,
                 verticalBleed: verticalBleed,
                 onSelect: { swipeSelect(todo) },
                 // Straight to the store, with no confirmation even for a
@@ -1905,6 +1984,45 @@ private struct DestinationTodoList: View {
         return "Deleting this \(kind) also deletes its \(count) \(noun). This cannot be undone."
     }
 
+    // MARK: Calendar events
+
+    /// What the day's events depend on; a change to any of them reloads.
+    private var dayEventsKey: DayEventsKey? {
+        guard let calendarDay else { return nil }
+        return DayEventsKey(
+            day: calendarDay,
+            showsEvents: settings.showCalendarEvents,
+            calendars: settings.visibleCalendars
+        )
+    }
+
+    /// Read the day's events on a calendar page. Nothing anywhere else.
+    ///
+    /// Through `fetchEvents`, never the shared `events` the grid draws from:
+    /// the pages either side are loading their own days at the same time.
+    private func loadDayEvents() async {
+        guard let calendarDay, settings.showCalendarEvents else {
+            dayEvents = []
+            return
+        }
+        let eventStore = CalendarEventStore.shared
+        if !eventStore.hasAccess {
+            guard await eventStore.requestAccess() else { return }
+        }
+
+        let calendar = settings.calendar
+        let start = calendar.startOfDay(for: calendarDay)
+        guard let end = calendar.date(byAdding: .day, value: 1, to: start) else { return }
+        let events = await eventStore.fetchEvents(
+            from: start, to: end, calendarIdentifiers: settings.visibleCalendars
+        )
+        // All-day first, then by start — the order Calendar lists a day in.
+        dayEvents = events.sorted {
+            if $0.isAllDay != $1.isAllDay { return $0.isAllDay }
+            return $0.start < $1.start
+        }
+    }
+
     // MARK: Viewed tracking
 
     /// Subtasks to draw beneath a row, empty where the list is already flat.
@@ -2216,7 +2334,7 @@ private struct DestinationTodoList: View {
         if isSearching { return true }
 
         return switch destination {
-        case .today, .tomorrow, .thisWeek, .nextWeek, .anytime, .logbook, .recentlyAdded: true
+        case .today, .tomorrow, .day, .thisWeek, .nextWeek, .anytime, .logbook, .recentlyAdded: true
         default: false
         }
     }
@@ -2250,6 +2368,9 @@ private struct DestinationTodoList: View {
         // rather than in Today, or the row vanishes the moment it is created.
         case .tomorrow:
             Calendar.current.startOfDay(for: Date()).addingTimeInterval(24 * 3600)
+        // And on whichever day a calendar page is showing.
+        case .day(let day):
+            Calendar.current.startOfDay(for: day)
         // Anytime means scheduled-but-undated, which the bucket rules give a
         // to-do once it has a home; a date would move it into Today. The week
         // lists take `defaultWeekSchedule` instead — see below.
@@ -2282,6 +2403,7 @@ private struct DestinationTodoList: View {
         case .nextWeek: "Nothing Next Week"
         case .logbook: "No History Yet"
         case .recentlyAdded: "Nothing Added Today"
+        case .day: "Nothing Scheduled"
         default: "Nothing Here"
         }
     }
@@ -2295,6 +2417,7 @@ private struct DestinationTodoList: View {
         case .nextWeek: "Plan ahead — to-dos you schedule for next week collect here."
         case .logbook: "Completed and cancelled to-dos collect here."
         case .recentlyAdded: "To-dos you add today show up here, wherever they are filed."
+        case .day: "Tap + to add something for this day."
         default: "Tap + to add a to-do."
         }
     }
@@ -2373,7 +2496,35 @@ private struct TodoListPreviewHost: View {
 #endif
 
 
+/// When a calendar page's "viewed" pass should run: on arrival at a list, and
+/// again when a page comes to the front. See `markVisibleAsViewed`.
+private struct ViewedTrigger: Hashable {
+    let destination: ListDestination
+    let isVisible: Bool
+}
+
+/// What a calendar page's events are read from. See `loadDayEvents`.
+private struct DayEventsKey: Hashable {
+    let day: Date
+    let showsEvents: Bool
+    let calendars: [String]?
+}
+
 extension View {
+    /// Apply `transform` only when `condition` holds.
+    ///
+    /// For the parts of a list a calendar page goes without — see
+    /// `TodoListView.calendarDay`. The condition is fixed for the life of a
+    /// view, so the branch it picks is too, and a list that always takes the
+    /// first one is exactly the list it was before this existed.
+    @ViewBuilder
+    fileprivate func applying<Result: View>(
+        if condition: Bool,
+        _ transform: (Self) -> Result
+    ) -> some View {
+        if condition { transform(self) } else { self }
+    }
+
     /// Apply one group of modifiers, written as a function taking a view.
     ///
     /// Only so that a long chain split into groups still reads in the order it

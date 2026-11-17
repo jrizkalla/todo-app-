@@ -94,6 +94,21 @@ final class CalendarEventStore {
         events = await Self.fetchEvents(from: start, to: end, calendarIdentifiers: identifiers)
     }
 
+    /// Events between two dates, handed back rather than kept in `events`.
+    ///
+    /// For the views that need a range of their own while another is on
+    /// screen — the month grid, a day's list page. `events` belongs to
+    /// whichever grid loaded it last, so a month that wrote its six weeks
+    /// there would empty the day grid stacked over it, and the reverse.
+    func fetchEvents(from start: Date, to end: Date, calendarIdentifiers: [String]?) async -> [CalendarEvent] {
+        guard hasAccess else { return [] }
+        let calendars = resolveCalendars(calendarIdentifiers)
+        guard !calendars.isEmpty else { return [] }
+        return await Self.fetchEvents(
+            from: start, to: end, calendarIdentifiers: calendars.map(\.calendarIdentifier)
+        )
+    }
+
     /// The blocking half of `loadEvents`, off the main actor.
     ///
     /// Builds its own `EKEventStore`: the type is not `Sendable`, and the

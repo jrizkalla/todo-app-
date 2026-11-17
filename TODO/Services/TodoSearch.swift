@@ -177,7 +177,7 @@ extension TodoSearch {
             // Unfiled capture only. A subtask inside a project is filed, so the
             // Inbox's field should not reach it.
             return todos.filter { $0.bucket == .inbox && !$0.isProject }
-        case .today, .tomorrow, .thisWeek, .nextWeek:
+        case .today, .tomorrow, .day, .thisWeek, .nextWeek:
             // Work that has been placed in time at all — on a day or in a week.
             // Every one of these lists is a window onto that same pool, so all
             // four search it the same way. The week half is here for the same
@@ -237,7 +237,7 @@ extension TodoSearch {
             membership = #Predicate<Todo> { _ in true }
         case .inbox:
             membership = #Predicate<Todo> { $0.bucketRaw == inboxRaw && !$0.isProject }
-        case .today, .tomorrow, .thisWeek, .nextWeek:
+        case .today, .tomorrow, .day, .thisWeek, .nextWeek:
             membership = #Predicate<Todo> {
                 $0.assignedDate != nil || $0.dueDate != nil || $0.weekAnchor != nil
             }

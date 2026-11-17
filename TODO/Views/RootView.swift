@@ -62,9 +62,14 @@ struct RootView: View {
     @State private var calendarSelectedTodo: Todo?
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
 
-    /// The day the Calendar tab is showing, and its scale.
+    /// The day the Calendar tab is showing, and its scale. macOS only: the
+    /// phone and iPad tab is year, month and day — see `calendarNavigator`.
     @State private var calendarAnchor = Date()
     @State private var calendarScale: CalendarView.Scale = .day
+
+    /// Where the Calendar tab is — year, month or day — on iOS. Held here so
+    /// Today's schedule card and the floating Today button can move it.
+    @State private var calendarNavigator = CalendarNavigator()
 
     /// Bumped to ask the open screen to create something. Each screen watches
     /// this and does whatever "new" means for it — a row in a list, a block on
@@ -286,6 +291,9 @@ struct RootView: View {
                         onOpenSchedule: {
                             calendarAnchor = Date()
                             calendarScale = .day
+                            // The schedule is the day's grid, so that is what
+                            // opens, whichever level the tab was left on.
+                            calendarNavigator.show(day: Date(), mode: .calendar)
                             windowState.tab = .calendar
                         },
                         onOpenAnyTime: {
@@ -301,21 +309,7 @@ struct RootView: View {
             }
 
             Tab(AppTab.calendar.title, systemImage: AppTab.calendar.symbol, value: AppTab.calendar) {
-                NavigationStack {
-                    CalendarView(
-                        selectedTodo: $calendarSelectedTodo,
-                        destination: .today,
-                        anchorDate: $calendarAnchor,
-                        scaleBinding: $calendarScale,
-                        createRequest: createCount(for: .calendar),
-                        windowID: windowState.id,
-                        isShowing: windowState.tab == .calendar
-                    )
-                    // A sheet over the grid rather than a pushed page, so it
-                    // swipes down to dismiss and the day stays where it was
-                    // behind it — the way Calendar opens an event.
-                    .todoDetailSheet(selection: $calendarSelectedTodo)
-                }
+                calendarTab
             }
 
             // What was added today, wherever it went. A tab rather than a
@@ -353,6 +347,19 @@ struct RootView: View {
                 .transition(.scale(scale: 0.5, anchor: .bottomTrailing).combined(with: .opacity))
             }
         }
+        #if os(iOS)
+        // Calendar's Today, in the corner opposite the create button: back to
+        // today at whichever level the tab is on.
+        .overlay(alignment: .bottomLeading) {
+            if windowState.tab == .calendar && !multiSelect.isActive {
+                CalendarTodayButton {
+                    withAnimation(Theme.Animation.panel) { calendarNavigator.goToToday() }
+                }
+                .padding(.bottom, Theme.Metrics.createButtonTabBarClearance)
+                .transition(.scale(scale: 0.5, anchor: .bottomLeading).combined(with: .opacity))
+            }
+        }
+        #endif
         .animation(Theme.Animation.panel, value: windowState.tab)
         .animation(Theme.Animation.panel, value: multiSelect.isActive)
         .task {
@@ -409,6 +416,39 @@ struct RootView: View {
         }
     }
 
+    /// Calendar: year, month and day on iOS, zoomed between like Calendar's;
+    /// the day and week grid everywhere else.
+    @ViewBuilder
+    private var calendarTab: some View {
+        NavigationStack {
+            #if os(iOS)
+            CalendarTabView(
+                navigator: calendarNavigator,
+                selectedTodo: $calendarSelectedTodo,
+                createRequest: createCount(for: .calendar),
+                windowID: windowState.id,
+                isShowing: windowState.tab == .calendar
+            )
+            // A sheet over the calendar rather than a pushed page, so it
+            // swipes down to dismiss and the day stays where it was behind it
+            // — the way Calendar opens an event. The day's list opens its
+            // to-dos here too, so the tab has one way of showing one.
+            .todoDetailSheet(selection: $calendarSelectedTodo)
+            #else
+            CalendarView(
+                selectedTodo: $calendarSelectedTodo,
+                destination: .today,
+                anchorDate: $calendarAnchor,
+                scaleBinding: $calendarScale,
+                createRequest: createCount(for: .calendar),
+                windowID: windowState.id,
+                isShowing: windowState.tab == .calendar
+            )
+            .todoDetailSheet(selection: $calendarSelectedTodo)
+            #endif
+        }
+    }
+
     /// Lists: the sidebar of spaces and projects, with the selected list beside
     /// or pushed from it.
     ///
@@ -461,6 +501,10 @@ struct RootView: View {
         // `-startInCalendar` opens straight into the calendar, for UI checks.
         if ProcessInfo.processInfo.arguments.contains("-startInCalendar") {
             windowState.tab = .calendar
+        }
+        // And onto one of its levels, or the day as a list.
+        if ProcessInfo.processInfo.arguments.contains("-calendarListMode") {
+            calendarNavigator.dayMode = .list
         }
         // Likewise for Lists, the tab with the sidebar beside the list — the
         // arrangement worth looking at when the shell's chrome changes.
@@ -543,6 +587,31 @@ struct CreateButton: View {
         // both captured to the Inbox *and* created into the open screen.
     }
 }
+
+#if os(iOS)
+/// The Calendar tab's Today button, floating opposite the create button.
+///
+/// Sized and inset to match `CreateButton`, so the two sit level with each
+/// other either side of the screen, as Calendar's Today and + do.
+struct CalendarTodayButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text("Today")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 10)
+                .frame(height: Theme.Metrics.createButtonSize)
+        }
+        .buttonBorderShape(.capsule)
+        .buttonStyle(.glass)
+        .padding(.leading, Theme.Metrics.createButtonInset)
+        .padding(.bottom, Theme.Metrics.createButtonInset)
+        .accessibilityHint("Shows today")
+    }
+}
+#endif
 
 extension View {
     /// The pushed detail page, on the platforms that use one.

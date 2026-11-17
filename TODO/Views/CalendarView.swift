@@ -46,6 +46,13 @@ struct CalendarView: View {
     /// from it, so Cmd+N would otherwise be answered by a grid nobody can see.
     var isShowing: Bool = true
 
+    /// Whether the grid draws its own controls above itself — the chevrons,
+    /// Today, and the Day/Week switch.
+    ///
+    /// Off in the Calendar tab's day view, which has a week strip, a Today
+    /// button and a back button of its own, and pages days with a swipe.
+    var showsHeader: Bool = true
+
     @Environment(AppSettings.self) private var settings
 
     /// Fallbacks for the callers that own neither value. Held here rather than
@@ -60,6 +67,34 @@ struct CalendarView: View {
     /// anything that initializer could reset.
     @State private var pageIndex = 0
     @State private var pageOrigin = Date()
+
+    init(
+        selectedTodo: Binding<Todo?>,
+        destination: ListDestination = .today,
+        anchorDate: Binding<Date>? = nil,
+        scaleBinding: Binding<Scale>? = nil,
+        createRequest: Binding<Int>? = nil,
+        onShowList: (() -> Void)? = nil,
+        windowID: UUID? = nil,
+        isShowing: Bool = true,
+        showsHeader: Bool = true
+    ) {
+        self._selectedTodo = selectedTodo
+        self.destination = destination
+        self.anchorDate = anchorDate
+        self.scaleBinding = scaleBinding
+        self.createRequest = createRequest
+        self.onShowList = onShowList
+        self.windowID = windowID
+        self.isShowing = isShowing
+        self.showsHeader = showsHeader
+        // Page 0 is the day the calendar opens on. It used to be the moment
+        // the view was built, which was the same thing while the only caller
+        // built it once and opened it on today; the Calendar tab's day level
+        // is built afresh for whichever day was tapped, and opened on today
+        // regardless.
+        _pageOrigin = State(initialValue: anchorDate?.wrappedValue ?? Date())
+    }
 
     private var scale: Scale { scaleBinding?.wrappedValue ?? localScale }
     private var anchor: Date { anchorDate?.wrappedValue ?? localAnchor }
@@ -101,7 +136,8 @@ struct CalendarView: View {
             createRequest: createRequest,
             onShowList: onShowList,
             windowID: windowID,
-            isShowing: isShowing
+            isShowing: isShowing,
+            showsHeader: showsHeader
         )
     }
 }
@@ -143,7 +179,8 @@ private struct RangedCalendarView: View {
         createRequest: Binding<Int>? = nil,
         onShowList: (() -> Void)? = nil,
         windowID: UUID? = nil,
-        isShowing: Bool = true
+        isShowing: Bool = true,
+        showsHeader: Bool = true
     ) {
         self._selectedTodo = selectedTodo
         self.destination = destination
@@ -157,6 +194,7 @@ private struct RangedCalendarView: View {
         self.onShowList = onShowList
         self.windowID = windowID
         self.isShowing = isShowing
+        self.showsHeader = showsHeader
 
         _datedTodos = Query(
             TodoQueries.scheduledDescriptor(from: rangeStart, to: rangeEnd)
@@ -180,6 +218,9 @@ private struct RangedCalendarView: View {
 
     /// See `CalendarView.isShowing`.
     var isShowing: Bool = true
+
+    /// See `CalendarView.showsHeader`.
+    var showsHeader: Bool = true
 
     /// Called to go back to the list this calendar was opened from.
     ///
@@ -374,8 +415,10 @@ private struct RangedCalendarView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header
-            Divider()
+            if showsHeader {
+                header
+                Divider()
+            }
             pagedContent
         }
         // The week header appearing and the grid re-columning are one change,

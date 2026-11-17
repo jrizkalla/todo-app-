@@ -150,7 +150,7 @@ enum TodoDropAction {
     /// What the undo entry for a drop onto `destination` is called.
     private static func dropName(for destination: ListDestination) -> String {
         switch destination {
-        case .today, .tomorrow, .thisWeek, .nextWeek: "Schedule"
+        case .today, .tomorrow, .day, .thisWeek, .nextWeek: "Schedule"
         case .inbox, .anytime: "Unschedule"
         default: "Move"
         }
@@ -197,6 +197,17 @@ enum TodoDropAction {
                     calendar.startOfDay(for: now).addingTimeInterval(24 * 3600),
                     keepingTimeOf: $0,
                     calendar: calendar
+                )
+                $0.clearWeekSchedule()
+            }
+            return true
+
+        case .day(let day):
+            // The calendar's list of one day: the same as Tomorrow, on
+            // whichever day the page is showing.
+            store.update(todo) {
+                $0.assignedDate = moveToDay(
+                    calendar.startOfDay(for: day), keepingTimeOf: $0, calendar: calendar
                 )
                 $0.clearWeekSchedule()
             }
