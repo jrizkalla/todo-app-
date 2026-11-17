@@ -245,6 +245,11 @@ enum TodoDropAction {
             else { return false }
             return store.adopt(todo, asSubtaskOf: project)
 
+        case .recentlyAdded:
+            // When a to-do was created is a fact about it, not somewhere it
+            // can be put.
+            return false
+
         case .logbook:
             // The Logbook is a record of finished work, not a place to file
             // something. Completing a to-do by dropping it here would be a
@@ -279,7 +284,7 @@ enum TodoDropAction {
     /// that will be thrown away.
     static func accepts(_ destination: ListDestination, todo: Todo) -> Bool {
         switch destination {
-        case .logbook:
+        case .logbook, .recentlyAdded:
             false
         case .project(let id):
             // A project cannot be dropped into itself.

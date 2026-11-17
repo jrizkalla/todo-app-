@@ -28,6 +28,9 @@ struct TODOApp: App {
         // background with no scene, and that import is exactly the one the
         // widgets most need to hear about.
         CloudImportWidgetReloader.start()
+        // And before the container is first touched, so the launch import is
+        // heard by the work that waits on it.
+        CloudImportMonitor.shared.start()
         // Here for the same reason: Siri can launch the app in the background
         // to run an intent, and the edit it makes should reach Spotlight even
         // though no window ever opens.

@@ -18,6 +18,72 @@ struct TodoQueriesTests {
         calendar.date(byAdding: .day, value: offset, to: calendar.startOfDay(for: Date()))!
     }
 
+    // MARK: Recently Added
+
+    /// Recently Added is everything created today, wherever it was filed,
+    /// newest first — and nothing created before today.
+    @Test func recentlyAddedHoldsTodaysAdditionsNewestFirst() throws {
+        let context = try makeContext()
+        let space = Space(name: "Work")
+        context.insert(space)
+
+        let old = Todo(title: "Old")
+        let first = Todo(title: "First")
+        let filed = Todo(title: "Filed")
+        let dated = Todo(title: "Dated", assignedDate: day(offset: 12))
+        let project = Todo(title: "Project", isProject: true)
+        let done = Todo(title: "Done")
+        [old, first, filed, dated, project, done].forEach(context.insert)
+        filed.move(toSpace: space)
+        done.setState(.completed)
+
+        old.createdAt = day(offset: 0).addingTimeInterval(-60)
+        first.createdAt = day(offset: 0)
+        filed.createdAt = day(offset: 0).addingTimeInterval(60)
+        dated.createdAt = day(offset: 0).addingTimeInterval(120)
+        try context.save()
+
+        let expected = ["Dated", "Filed", "First"]
+        let all = [old, first, filed, dated, project, done]
+        #expect(TodoQueries.recentlyAdded(all, calendar: calendar).map(\.title) == expected)
+        #expect(
+            TodoQueries.todos(for: .recentlyAdded, in: context, calendar: calendar)
+                .map(\.title) == expected
+        )
+        #expect(
+            TodoQueries.todos(
+                for: .recentlyAdded, in: context, calendar: calendar, includeResolved: true
+            ).map(\.title).last == "Done"
+        )
+    }
+
+    /// A subtask added today under an older parent is its own row; under a
+    /// parent that is itself in the list, it is nested instead.
+    @Test func recentlyAddedNestsSubtasksOnlyUnderListedParents() throws {
+        let context = try makeContext()
+        let oldParent = Todo(title: "Old Parent")
+        let newParent = Todo(title: "New Parent")
+        let orphan = Todo(title: "Under Old")
+        let nested = Todo(title: "Under New")
+        [oldParent, newParent, orphan, nested].forEach(context.insert)
+        oldParent.addSubtask(orphan)
+        newParent.addSubtask(nested)
+        oldParent.createdAt = day(offset: -2)
+        try context.save()
+
+        let titles = TodoQueries.todos(for: .recentlyAdded, in: context, calendar: calendar)
+            .map(\.title)
+        #expect(Set(titles) == ["New Parent", "Under Old"])
+    }
+
+    /// Dropping onto Recently Added is refused: a creation date is not a place.
+    @Test func recentlyAddedRefusesDrops() throws {
+        let context = try makeContext()
+        let todo = Todo(title: "Loose")
+        context.insert(todo)
+        #expect(TodoDropAction.accepts(.recentlyAdded, todo: todo) == false)
+    }
+
     // MARK: Inbox
 
     /// The Inbox holds unfiled, undated, unresolved work only.
@@ -756,6 +822,7 @@ struct TodoQueryDescriptorTests {
 
         let destinations: [ListDestination] = [
             .inbox, .today, .tomorrow, .thisWeek, .nextWeek, .anytime, .logbook,
+            .recentlyAdded,
         ]
 
         for destination in destinations {
@@ -769,6 +836,7 @@ struct TodoQueryDescriptorTests {
             case .nextWeek: expected = TodoQueries.nextWeek(all, calendar: calendar)
             case .anytime: expected = TodoQueries.anytime(all)
             case .logbook: expected = TodoQueries.logbook(all)
+            case .recentlyAdded: expected = TodoQueries.recentlyAdded(all, calendar: calendar)
             default: continue
             }
 

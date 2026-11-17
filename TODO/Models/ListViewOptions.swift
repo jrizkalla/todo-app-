@@ -111,6 +111,7 @@ extension ListDestination {
         case .nextWeek: "nextWeek"
         case .anytime: "anytime"
         case .logbook: "logbook"
+        case .recentlyAdded: "recentlyAdded"
         case .space(let id): "space:\(id.uuidString)"
         case .project(let id): "project:\(id.uuidString)"
         }

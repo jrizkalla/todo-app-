@@ -44,27 +44,8 @@ enum WeekScheduleRollover {
         now: Date = Date(),
         calendar: Calendar? = nil
     ) -> [Todo] {
-        // The app's week-start preference, matching the lists — sweeping on a
-        // different week boundary than the lists query on would move a to-do a
-        // day early or late, and could sweep one the lists still consider
-        // current. See `WeekMath.appCalendar`.
+        let descriptor = staleDescriptor(now: now, calendar: calendar)
         let calendar = calendar ?? WeekMath.appCalendar
-        let currentWeekStart = WeekMath.startOfWeek(containing: now, calendar: calendar)
-        let resolvedRaws = [
-            CompletionState.completed.rawValue,
-            CompletionState.cancelled.rawValue,
-        ]
-
-        // Resolved work is left alone deliberately. A to-do completed during
-        // the week it was planned for is a success, and stamping an overdue
-        // date onto it would rewrite that as a miss — in the Logbook, where the
-        // record is the whole point.
-        let descriptor = FetchDescriptor<Todo>(
-            predicate: #Predicate<Todo> { todo in
-                (todo.weekAnchor.flatMap { $0 < currentWeekStart } ?? false)
-                    && !resolvedRaws.contains(todo.stateRaw)
-            }
-        )
 
         let stale: [Todo]
         do {
@@ -88,6 +69,79 @@ enum WeekScheduleRollover {
 
         AppLog.data.info("Week rollover swept \(stale.count) to-do(s) into overdue")
         return stale
+    }
+
+    /// Open to-dos anchored to a week that has ended.
+    private static func staleDescriptor(
+        now: Date,
+        calendar: Calendar?
+    ) -> FetchDescriptor<Todo> {
+        // The app's week-start preference, matching the lists — sweeping on a
+        // different week boundary than the lists query on would move a to-do a
+        // day early or late, and could sweep one the lists still consider
+        // current. See `WeekMath.appCalendar`.
+        let calendar = calendar ?? WeekMath.appCalendar
+        let currentWeekStart = WeekMath.startOfWeek(containing: now, calendar: calendar)
+        let resolvedRaws = [
+            CompletionState.completed.rawValue,
+            CompletionState.cancelled.rawValue,
+        ]
+
+        // Resolved work is left alone deliberately. A to-do completed during
+        // the week it was planned for is a success, and stamping an overdue
+        // date onto it would rewrite that as a miss — in the Logbook, where the
+        // record is the whole point.
+        return FetchDescriptor<Todo>(
+            predicate: #Predicate<Todo> { todo in
+                (todo.weekAnchor.flatMap { $0 < currentWeekStart } ?? false)
+                    && !resolvedRaws.contains(todo.stateRaw)
+            }
+        )
+    }
+
+    /// How long the sweep will hold off for iCloud before going ahead alone.
+    nonisolated static let importWait: Duration = .seconds(10)
+
+    /// The sweep the app runs for itself: `run`, once iCloud has been heard
+    /// from.
+    ///
+    /// The sweep is a write the *device* decides on, from whatever its store
+    /// holds — and on a device that has been asleep since last week, that is
+    /// last week. Sweeping straight away there turned a row the user had
+    /// already rescheduled elsewhere back into an overdue one: the other
+    /// device swept it on Monday, the user moved it to This Week, and then
+    /// this device woke, saw its own stale copy still anchored to the old
+    /// week, and swept that. Being the newer edit, it won, on every device.
+    ///
+    /// So when there is something to sweep, the import that this launch or
+    /// foreground started goes first, and the sweep re-reads the store after
+    /// it. A row another device already dealt with arrives dealt with, and
+    /// there is nothing left to do to it.
+    ///
+    /// With nothing stale there is no wait at all, which is every launch but
+    /// the first of a week. Offline, the sweep goes ahead after `importWait`:
+    /// work the week left behind still has to turn up as overdue.
+    ///
+    /// - Parameter since: The moment whose import is the one worth waiting
+    ///   for — the launch or the return to the foreground.
+    @discardableResult
+    static func runAfterCloudImport(
+        in context: ModelContext,
+        since: Date,
+        monitor: CloudImportMonitor = .shared,
+        timeout: Duration = importWait,
+        now: Date = Date(),
+        calendar: Calendar? = nil
+    ) async -> [Todo] {
+        let pending = (try? context.fetchCount(staleDescriptor(now: now, calendar: calendar))) ?? 0
+        guard pending > 0 else { return [] }
+
+        // Several of these can be waiting at once — two windows, or a second
+        // foreground inside the wait. They are all released together and run
+        // in turn, and every one after the first finds nothing left.
+        await monitor.importSettled(since: since, timeout: timeout)
+
+        return run(in: context, now: now, calendar: calendar)
     }
 
     /// Move one to-do off its expired week and onto that week's last evening.

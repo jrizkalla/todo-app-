@@ -11,6 +11,8 @@ enum ListDestination: Hashable, Codable {
     case nextWeek
     case anytime
     case logbook
+    /// To-dos created today, newest first. The Recent tab's list.
+    case recentlyAdded
     case space(UUID)
     case project(UUID)
 
@@ -23,6 +25,7 @@ enum ListDestination: Hashable, Codable {
         case .nextWeek: "Next Week"
         case .anytime: "Anytime"
         case .logbook: "Logbook"
+        case .recentlyAdded: "Recently Added"
         case .space: "Space"
         case .project: "Project"
         }
@@ -37,6 +40,7 @@ enum ListDestination: Hashable, Codable {
         case .nextWeek: "calendar.badge.clock"
         case .anytime: "square.stack"
         case .logbook: "checkmark.circle"
+        case .recentlyAdded: "clock"
         case .space: "folder"
         case .project: "list.bullet"
         }
@@ -48,7 +52,7 @@ enum ListDestination: Hashable, Codable {
         switch self {
         case .today, .tomorrow: .day
         case .thisWeek, .nextWeek: .range
-        case .inbox, .anytime, .logbook, .space, .project: .undated
+        case .inbox, .anytime, .logbook, .recentlyAdded, .space, .project: .undated
         }
     }
 }
@@ -659,6 +663,36 @@ enum TodoQueries {
         return descriptor
     }
 
+    /// To-dos created today, wherever they were filed, newest first.
+    ///
+    /// Membership is the creation date alone — a to-do added straight into a
+    /// project or onto next week is as recently added as one in the Inbox.
+    /// Projects are left out, as they are from every other cross-cutting list.
+    ///
+    /// Only a lower bound, so a row created after the query was built still
+    /// matches it. Recurrence rows are admitted and narrowed in `finish(...)`.
+    static func recentlyAddedDescriptor(
+        includeResolved: Bool = false,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> FetchDescriptor<Todo> {
+        let focus = notHiddenByFocus
+        let startOfToday = calendar.startOfDay(for: now)
+        let state = unresolvedUnless(includeResolved)
+
+        var descriptor = FetchDescriptor<Todo>(
+            predicate: #Predicate<Todo> { todo in
+                focus.evaluate(todo)
+                    && todo.createdAt >= startOfToday
+                    && !todo.isProject
+                    && state.evaluate(todo)
+            }
+        )
+        descriptor.prefetchRelated()
+        descriptor.sortBy = [SortDescriptor(\Todo.createdAt, order: .reverse)]
+        return descriptor
+    }
+
     /// Unresolved items past their due date.
     ///
     /// `isOverdue` is a computed property, so its two clauses — unresolved, and
@@ -1196,6 +1230,10 @@ enum TodoQueries {
             return anytimeDescriptor(includeResolved: includeResolved, now: now, calendar: calendar)
         case .logbook:
             return logbookDescriptor()
+        case .recentlyAdded:
+            return recentlyAddedDescriptor(
+                includeResolved: includeResolved, now: now, calendar: calendar
+            )
         case .space(let id):
             return inSpaceDescriptor(
                 spaceID: id, includeResolved: includeResolved, now: now, calendar: calendar
@@ -1253,9 +1291,24 @@ enum TodoQueries {
             return fetched.sorted {
                 ($0.resolvedAt ?? .distantPast) > ($1.resolvedAt ?? .distantPast)
             }
+        case .recentlyAdded:
+            return standingInTemplates(fetched)
+                .filter(isOwnAddition)
+                .filterCycles()
+                .sorted(by: sortByNewest)
         case .space, .project:
             return standingInTemplates(fetched)
         }
+    }
+
+    /// Whether the user added this row, rather than a series generating it.
+    ///
+    /// An occurrence the recurrence engine made this morning for a series set
+    /// up last month was created today without being *added* today. One whose
+    /// series began the same day is the row the user just made.
+    private static func isOwnAddition(_ todo: Todo) -> Bool {
+        guard let template = todo.recurrenceTemplate else { return true }
+        return Calendar.current.isDate(template.createdAt, inSameDayAs: todo.createdAt)
     }
 
     /// A destination's rows, filtered and sorted in SQLite.
@@ -1590,6 +1643,24 @@ enum TodoQueries {
             .sorted(by: sortByDateThenOrder)
     }
 
+    /// To-dos created today, newest first. See `recentlyAddedDescriptor`.
+    static func recentlyAdded(
+        _ todos: [Todo],
+        includeResolved: Bool = false,
+        calendar: Calendar = .current,
+        now: Date = Date()
+    ) -> [Todo] {
+        let startOfToday = calendar.startOfDay(for: now)
+
+        return topLevel(todos)
+            .filter { $0.createdAt >= startOfToday && !$0.isProject }
+            .filterTemplates()
+            .filter(isOwnAddition)
+            .filter(includeResolved: includeResolved)
+            .filterCycles()
+            .sorted(by: sortByNewest)
+    }
+
     /// Completed and cancelled history, newest first.
     static func logbook(_ todos: [Todo]) -> [Todo] {
         // Deliberately not restricted to top-level items: work finished inside
@@ -1808,6 +1879,12 @@ enum TodoQueries {
         case (_?, nil): return false
         case (nil, nil): return sortByOrder(a, b)
         }
+    }
+
+    /// Open before resolved, then most recently created first.
+    private static func sortByNewest(_ a: Todo, _ b: Todo) -> Bool {
+        if a.state.isResolved != b.state.isResolved { return !a.state.isResolved }
+        return a.createdAt > b.createdAt
     }
 
     private static func sortByOrder(_ a: Todo, _ b: Todo) -> Bool {

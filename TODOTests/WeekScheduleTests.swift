@@ -483,6 +483,83 @@ struct WeekScheduleTests {
         #expect(!todo.isNew)
     }
 
+    // MARK: Rollover and iCloud
+
+    /// The sync bug: this device slept through the week boundary, another one
+    /// swept the row and the user moved it to This Week there. Sweeping before
+    /// that edit arrives would turn it back into an overdue row everywhere, so
+    /// the sweep waits for the import and acts on what it brought.
+    @Test func rolloverWaitsForTheImportBeforeSweeping() async throws {
+        let context = try makeContext()
+        let todo = Todo(title: "Moved elsewhere")
+        context.insert(todo)
+        todo.scheduleForWeek(.thisWeek, now: wednesday, calendar: calendar)
+        try context.save()
+
+        let nextWednesday = calendar.date(byAdding: .day, value: 7, to: wednesday)!
+        let monitor = CloudImportMonitor()
+        monitor.isMirroring = true
+
+        let sweep = Task { @MainActor in
+            await WeekScheduleRollover.runAfterCloudImport(
+                in: context, since: .distantPast, monitor: monitor,
+                timeout: .seconds(30), now: nextWednesday, calendar: calendar
+            )
+        }
+        // Let the sweep reach its wait.
+        for _ in 0..<5 { await Task.yield() }
+        #expect(todo.assignedDate == nil, "swept before iCloud was heard from")
+
+        // The import lands, carrying the other device's reschedule.
+        todo.scheduleForWeek(.thisWeek, now: nextWednesday, calendar: calendar)
+        let moved = todo.weekAnchor
+        monitor.noteImportEnded()
+
+        let swept = await sweep.value
+        #expect(swept.isEmpty)
+        #expect(todo.weekAnchor == moved)
+        #expect(todo.assignedDate == nil)
+    }
+
+    /// Offline there is no import to wait for, and what the week left behind
+    /// still has to become overdue.
+    @Test func rolloverGoesAheadWhenNoImportArrives() async throws {
+        let context = try makeContext()
+        let todo = Todo(title: "Slipped")
+        context.insert(todo)
+        todo.scheduleForWeek(.thisWeek, now: wednesday, calendar: calendar)
+        try context.save()
+
+        let nextWednesday = calendar.date(byAdding: .day, value: 7, to: wednesday)!
+        let monitor = CloudImportMonitor()
+        monitor.isMirroring = true
+
+        let swept = await WeekScheduleRollover.runAfterCloudImport(
+            in: context, since: .distantPast, monitor: monitor,
+            timeout: .milliseconds(50), now: nextWednesday, calendar: calendar
+        )
+
+        #expect(swept.map(\.title) == ["Slipped"])
+        #expect(todo.weekAnchor == nil)
+    }
+
+    /// A local-only store never imports, so nothing is waited for.
+    @Test func rolloverDoesNotWaitWithoutICloud() async throws {
+        let context = try makeContext()
+        let todo = Todo(title: "Slipped")
+        context.insert(todo)
+        todo.scheduleForWeek(.thisWeek, now: wednesday, calendar: calendar)
+        try context.save()
+
+        let nextWednesday = calendar.date(byAdding: .day, value: 7, to: wednesday)!
+        let swept = await WeekScheduleRollover.runAfterCloudImport(
+            in: context, since: .distantPast, monitor: CloudImportMonitor(),
+            timeout: .seconds(30), now: nextWednesday, calendar: calendar
+        )
+
+        #expect(swept.map(\.title) == ["Slipped"])
+    }
+
     // MARK: Round trips
 
     /// Undo puts a week plan back, rather than restoring only the date half.

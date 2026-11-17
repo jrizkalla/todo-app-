@@ -89,7 +89,10 @@ struct TodoListView: View {
             includeOverdue: includeOverdue,
             weekStart: WeekMath.startOfWeek(
                 containing: Date(), calendar: settings.calendar
-            )
+            ),
+            dayStart: destination == .recentlyAdded
+                ? settings.calendar.startOfDay(for: Date())
+                : nil
         ))
         // A per-list override belongs to the list it was set on; the next one
         // starts from the user's preference again.
@@ -127,6 +130,14 @@ struct TodoListView: View {
         /// has to change exactly once per week, or every redraw would get a new
         /// identity and tear the whole list down.
         let weekStart: Date
+
+        /// Today, for the one list whose rows are defined by it.
+        ///
+        /// Recently Added's lower bound is the start of the day the query was
+        /// built on, so a view left alive overnight would go on showing
+        /// yesterday's additions. `nil` everywhere else, so no other list is
+        /// rebuilt at midnight on its account.
+        let dayStart: Date?
     }
 }
 
@@ -2054,9 +2065,10 @@ private struct DestinationTodoList: View {
     }
 
     /// Whether this list offers Sort By and Group By. Not the Logbook, where
-    /// every row is finished and the order is the history itself.
+    /// every row is finished and the order is the history itself — nor
+    /// Recently Added, which is newest-first by definition.
     private var offersArrangement: Bool {
-        destination != .logbook
+        destination != .logbook && destination != .recentlyAdded
     }
 
     private var listOptions: ListViewOptions? { viewOptionRows.first }
@@ -2204,7 +2216,7 @@ private struct DestinationTodoList: View {
         if isSearching { return true }
 
         return switch destination {
-        case .today, .tomorrow, .thisWeek, .nextWeek, .anytime, .logbook: true
+        case .today, .tomorrow, .thisWeek, .nextWeek, .anytime, .logbook, .recentlyAdded: true
         default: false
         }
     }
@@ -2269,6 +2281,7 @@ private struct DestinationTodoList: View {
         case .thisWeek: "Nothing This Week"
         case .nextWeek: "Nothing Next Week"
         case .logbook: "No History Yet"
+        case .recentlyAdded: "Nothing Added Today"
         default: "Nothing Here"
         }
     }
@@ -2281,6 +2294,7 @@ private struct DestinationTodoList: View {
         case .thisWeek: "Nothing is scheduled for this week."
         case .nextWeek: "Plan ahead — to-dos you schedule for next week collect here."
         case .logbook: "Completed and cancelled to-dos collect here."
+        case .recentlyAdded: "To-dos you add today show up here, wherever they are filed."
         default: "Tap + to add a to-do."
         }
     }

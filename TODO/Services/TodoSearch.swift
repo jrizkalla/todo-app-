@@ -190,6 +190,11 @@ extension TodoSearch {
         case .anytime:
             // Scheduled-but-undated, matching the browsing rule.
             return todos.filter { $0.bucket == .anytime && !$0.isProject }
+        case .recentlyAdded:
+            // Here the window *is* the membership: without it this would be a
+            // search of everything, which is the sidebar field's job.
+            let startOfToday = Calendar.current.startOfDay(for: Date())
+            return todos.filter { $0.createdAt >= startOfToday && !$0.isProject }
         case .logbook:
             // History spans every list, so the pool is everything; the resolved
             // `scope` is what makes it history.
@@ -219,6 +224,7 @@ extension TodoSearch {
         let wantsResolved = scope(for: destination) == .resolved
         let inboxRaw = Bucket.inbox.rawValue
         let anytimeRaw = Bucket.anytime.rawValue
+        let startOfToday = Calendar.current.startOfDay(for: Date())
 
         // The Focus rule from `matches`, applied in the fetch.
         let membership: Predicate<Todo>
@@ -237,6 +243,8 @@ extension TodoSearch {
             }
         case .anytime:
             membership = #Predicate<Todo> { $0.bucketRaw == anytimeRaw && !$0.isProject }
+        case .recentlyAdded:
+            membership = #Predicate<Todo> { $0.createdAt >= startOfToday && !$0.isProject }
         case .logbook:
             membership = #Predicate<Todo> { _ in true }
         }

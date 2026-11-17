@@ -3,7 +3,7 @@ import SwiftData
 
 /// The app's top-level tabs.
 enum AppTab: String, CaseIterable, Identifiable, Hashable, Codable {
-    case inbox, today, lists, calendar
+    case inbox, today, lists, calendar, recent
 
     var id: String { rawValue }
 
@@ -13,6 +13,7 @@ enum AppTab: String, CaseIterable, Identifiable, Hashable, Codable {
         case .today: "Today"
         case .lists: "Lists"
         case .calendar: "Calendar"
+        case .recent: "Recent"
         }
     }
 
@@ -22,13 +23,14 @@ enum AppTab: String, CaseIterable, Identifiable, Hashable, Codable {
         case .today: "sparkles"
         case .lists: "list.bullet"
         case .calendar: "calendar"
+        case .recent: "clock"
         }
     }
 }
 
-/// The app shell: four tabs, each with its own navigation stack.
+/// The app shell: five tabs, each with its own navigation stack.
 ///
-/// Inbox and Today are single screens; Lists keeps the sidebar-and-detail
+/// Inbox, Today and Recent are single screens; Lists keeps the sidebar-and-detail
 /// arrangement the app has always had, and Calendar owns the day/week grid. The
 /// create button lives here rather than inside any one screen, so it is on
 /// every tab and creates into whichever one is open.
@@ -315,6 +317,22 @@ struct RootView: View {
                     .todoDetailSheet(selection: $calendarSelectedTodo)
                 }
             }
+
+            // What was added today, wherever it went. A tab rather than a
+            // sidebar row, for the reason the Inbox is only ever one of the
+            // two: one screen wants one way in.
+            Tab(AppTab.recent.title, systemImage: AppTab.recent.symbol, value: AppTab.recent) {
+                NavigationStack {
+                    TodoListView(
+                        destination: .recentlyAdded,
+                        selectedTodo: $selectedTodo,
+                        createRequest: createCount(for: .recent),
+                        windowID: windowState.id,
+                        isShowing: windowState.tab == .recent
+                    )
+                    .todoDetailDestination(selection: $selectedTodo)
+                }
+            }
         }
         // One create button for the whole app, floating above the tab bar.
         //
@@ -374,7 +392,13 @@ struct RootView: View {
             // only moment week plans need anything done to them. Idempotent for
             // the same reason: the sweep clears the anchor it acted on, so a
             // second run finds nothing.
-            WeekScheduleRollover.run(in: context)
+            //
+            // After the import this foreground starts, not before it: a device
+            // that slept through the week boundary would otherwise sweep rows
+            // another device has already swept and the user has since moved.
+            // See `WeekScheduleRollover.runAfterCloudImport`.
+            let foregrounded = Date()
+            Task { _ = await WeekScheduleRollover.runAfterCloudImport(in: context, since: foregrounded) }
 
             if let last = importer.lastScanDate,
                Date().timeIntervalSince(last) < rescanDebounce {
@@ -452,10 +476,13 @@ struct RootView: View {
         // user sees an empty list that fills in a moment later.
         RecurrenceEngine(context: context).generateDueInstances()
 
-        // Then settle up last week's plans, for the same reason and in the same
-        // window: a to-do whose week ran out has to be overdue by the time
-        // Today draws, not a moment after.
-        WeekScheduleRollover.run(in: context)
+        // Then settle up last week's plans — but only once iCloud has been
+        // heard from, so not in line with the rest of this. A to-do whose week
+        // ran out may already have been swept, and then rescheduled, on
+        // another device; sweeping this device's stale copy of it would undo
+        // that everywhere. Any import since the process started will do. See
+        // `WeekScheduleRollover.runAfterCloudImport`.
+        Task { _ = await WeekScheduleRollover.runAfterCloudImport(in: context, since: .distantPast) }
 
         // Scheduling itself prompts for authorization, so both steps are gated.
         if !skipsPrompts {
@@ -537,7 +564,7 @@ extension View {
 
 #if DEBUG
 #Preview("Root") {
-    // The whole shell: four tabs, with Today's summary showing first.
+    // The whole shell: five tabs, with Today's summary showing first.
     RootView(windowState: .constant(WindowState()))
         .previewEnvironment()
 }

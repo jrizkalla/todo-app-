@@ -1,5 +1,6 @@
 import Foundation
 import OSLog
+import os
 import Security
 import SwiftData
 
@@ -112,6 +113,14 @@ extension ModelContainer {
             configurations: [configuration]
         )
     }
+
+    /// Whether the running app's container came up mirroring to CloudKit.
+    ///
+    /// Set by `appContainerWithFallback`, which is the only place that knows
+    /// which of its fallbacks was taken. Behind a lock because the container
+    /// is built wherever it is first asked for, which an App Intent can make
+    /// a background thread.
+    static let mirrorsToCloudKit = OSAllocatedUnfairLock(initialState: false)
 
     /// True when the process is hosting an XCTest/Swift Testing bundle.
     ///
@@ -247,7 +256,11 @@ extension ModelContainer {
 
         if canUseCloudKit {
             do {
-                return try appContainer(cloudKit: true)
+                let container = try appContainer(cloudKit: true)
+                // Only now is there an import worth waiting for; see
+                // `CloudImportMonitor`.
+                mirrorsToCloudKit.withLock { $0 = true }
+                return container
             } catch {
                 AppLog.data.warning("CloudKit container unavailable, using local store: \(error, privacy: .public)")
             }

@@ -25,7 +25,7 @@ enum TodoDropIndicator {
     static func showsLine(for destination: ListDestination, isSearching: Bool) -> Bool {
         guard !isSearching else { return false }
         switch destination {
-        case .logbook: return false
+        case .logbook, .recentlyAdded: return false
         default: return true
         }
     }
