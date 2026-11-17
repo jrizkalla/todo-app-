@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { webAuthTokenFrom } from "../src/auth";
 import {
-  ANONYMOUS_DAILY_LIMIT, ANONYMOUS_DAILY_LIMIT_PER_ADDRESS, CloudKitGateway,
+  ANONYMOUS_DAILY_LIMIT, ANONYMOUS_DAILY_LIMIT_PER_ADDRESS, CloudKitAuthError, CloudKitGateway, describeSessionEnd,
   cloudKitURL, constantTimeEqual, isAssetURL, isAuthFailure, rotatedToken,
 } from "../src/cloudkit";
 import { addDays, dateString, dateTimeString, fromZoned, parseDateInput, startOfDay, startOfWeek } from "../src/dates";
@@ -170,6 +170,93 @@ describe("the anonymous budget", () => {
 
     vi.setSystemTime(new Date("2026-11-14T00:00:01Z"));
     expect(await object.admitAnonymous("203.0.113.7")).toBe("ok");
+  });
+});
+
+describe("a session's end", () => {
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+  it("is recorded with what Apple said, and told to the next caller", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-13T12:00:00Z"));
+    const stored = new Map<string, unknown>();
+    const storage = {
+      get: async (key: string) => stored.get(key),
+      put: async (key: string, value: unknown) => void stored.set(key, structuredClone(value)),
+      delete: async (key: string) => stored.delete(key),
+    };
+    const env = { CLOUDKIT_API_URL: "http://apple.test", CLOUDKIT_CONTAINER: "c", CLOUDKIT_ENVIRONMENT: "development", CLOUDKIT_API_TOKEN: "k" } as Env;
+    const object = new CloudKitGateway({ storage } as never, env);
+
+    let live = true;
+    let issued = 0;
+    vi.stubGlobal("fetch", async () =>
+      live
+        ? Response.json({ userRecordName: "_owner" }, { headers: { "X-Apple-CloudKit-Web-Auth-Token": `t${++issued}` } })
+        : Response.json({ serverErrorCode: "AUTHENTICATION_REQUIRED", reason: "request needs authorization" }, { status: 421 }));
+
+    expect((await object.verifyAndAdopt("t0", "_owner")).adopted).toBe(true);
+    vi.setSystemTime(new Date("2026-11-13T12:10:00Z"));
+    expect((await object.call({ method: "GET", path: "users/current" })).ok).toBe(true);
+    expect(stored.get("webAuthToken")).toBe("t2");
+
+    live = false;
+    vi.setSystemTime(new Date("2026-11-13T12:40:00Z"));
+    const refused = await object.call({ method: "POST", path: "changes/zone", body: {} });
+    expect(refused.authRequired).toBe(true);
+    expect(stored.has("webAuthToken")).toBe(false);
+    const line = describeSessionEnd(refused.ended!);
+    expect(line).toContain("HTTP 421 AUTHENTICATION_REQUIRED (request needs authorization) to changes/zone");
+    expect(line).toContain("40 min after sign-in and 30 min after the last request that worked");
+    expect(line).toContain("2 requests had worked, 2 of them returning a new token");
+    expect(JSON.stringify(refused.ended)).not.toMatch(/t[0-9]/);
+
+    // With no token left, later calls still say how it ended.
+    const later = await object.call({ method: "GET", path: "users/current" });
+    expect(new CloudKitAuthError(later.ended).message).toContain("How it ended: Apple answered HTTP 421");
+
+    expect(refused.ended!.signInTokenRefused).toBe(true);
+
+    // Signing in again clears it.
+    live = true;
+    await object.verifyAndAdopt("t9", "_owner");
+    expect(stored.has("sessionEnded")).toBe(false);
+  });
+
+  it("is avoided when the token from sign-in still works", async () => {
+    const stored = new Map<string, unknown>();
+    const storage = {
+      get: async (key: string) => stored.get(key),
+      put: async (key: string, value: unknown) => void stored.set(key, structuredClone(value)),
+      delete: async (key: string) => stored.delete(key),
+    };
+    const env = { CLOUDKIT_API_URL: "http://apple.test", CLOUDKIT_CONTAINER: "c", CLOUDKIT_ENVIRONMENT: "development", CLOUDKIT_API_TOKEN: "k" } as Env;
+    const object = new CloudKitGateway({ storage } as never, env);
+
+    // Apple as it behaved: replacement tokens stop working, the first does not.
+    let replacementsWork = true;
+    let issued = 0;
+    const sent: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      const token = new URL(url).searchParams.get("ckWebAuthToken")!;
+      sent.push(token);
+      return token === "first" || replacementsWork
+        ? Response.json({ userRecordName: "_owner" }, { headers: { "X-Apple-CloudKit-Web-Auth-Token": `r${++issued}` } })
+        : Response.json({ serverErrorCode: "AUTHENTICATION_REQUIRED" }, { status: 421 });
+    });
+
+    await object.verifyAndAdopt("first", "_owner");
+    replacementsWork = false;
+    await object.keepAlive();
+    expect(sent).toEqual(["first", "r1", "first"]);
+    expect(stored.get("webAuthToken")).toBe("r2");
+    expect(stored.has("sessionEnded")).toBe(false);
+    expect((stored.get("session") as { recoveries: number; calls: number }).recoveries).toBe(1);
+
+    // With no session there is nothing to keep alive.
+    stored.delete("webAuthToken");
+    await object.keepAlive();
+    expect(sent).toHaveLength(3);
   });
 });
 

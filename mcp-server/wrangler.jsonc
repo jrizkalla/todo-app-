@@ -11,11 +11,19 @@
   // fetches of a client's metadata must not be routable to private origins.
   "compatibility_flags": ["global_fetch_strictly_public"],
 
+  // Keep the Worker's logs (Workers & Pages → todo-mcp → Logs), so there is
+  // something to read after the fact when a session ends early.
+  "observability": { "enabled": true },
+
   "kv_namespaces": [
     // OAuth clients, grants and tokens (hashed). Create with
     // `npx wrangler kv namespace create OAUTH_KV` and paste the id here.
-    { "binding": "OAUTH_KV", "id": "SET ME" }
+    { "binding": "OAUTH_KV", "id": "8e73a1d6365e4ec4ada4d2722150a02b" }
   ],
+
+  // Uses the iCloud session every 15 minutes so it is never left idle (see
+  // `keepAlive` in src/cloudkit.ts).
+  "triggers": { "crons": ["*/15 * * * *"] },
 
   "durable_objects": {
     "bindings": [{ "name": "CLOUDKIT", "class_name": "CloudKitGateway" }]
@@ -25,7 +33,7 @@
   "vars": {
     // This Worker's public origin, no trailing slash — the workers.dev URL
     // `wrangler deploy` prints, or a custom domain.
-    "PUBLIC_URL": "SET ME",
+    "PUBLIC_URL": "https://todo-mcp.todo-johnrizkalla.workers.dev",
 
     "CLOUDKIT_CONTAINER": "iCloud.johnrizkalla.app.todo",
     // Builds run from Xcode sync to "development"; App Store / TestFlight

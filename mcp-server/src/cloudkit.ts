@@ -30,6 +30,46 @@ export interface CloudKitResult {
   body: any;
   /** The owner must sign in again: there is no token, or Apple refused it. */
   authRequired?: boolean;
+  /** With `authRequired`: how the last session ended, if one did. */
+  ended?: SessionEnd;
+}
+
+/** What a session did, kept so its end can be explained. Times are epoch milliseconds. */
+export interface SessionJournal {
+  signedInAt: number;
+  /** Requests Apple accepted, the sign-in check included. */
+  calls: number;
+  /** How many of those answers carried a replacement token. */
+  rotations: number;
+  lastCallAt: number;
+  /** Times a refused token was replaced by the sign-in token, which still worked. */
+  recoveries?: number;
+}
+
+/** How a session ended: what Apple said to the request it refused. Never a token. */
+export interface SessionEnd {
+  at: number;
+  path: string;
+  status: number;
+  code?: string;
+  reason?: string;
+  /** Whether the token from sign-in was tried as well, and refused too. */
+  signInTokenRefused?: boolean;
+  journal?: SessionJournal;
+}
+
+const duration = (ms: number) => {
+  const minutes = Math.max(0, Math.round(ms / 60_000));
+  if (minutes < 90) return `${minutes} min`;
+  return minutes < 48 * 60 ? `${Math.round(minutes / 6) / 10} h` : `${Math.round(minutes / 144) / 10} days`;
+};
+
+/** One line saying how a session ended, for the owner and the logs. */
+export function describeSessionEnd(end: SessionEnd): string {
+  const said = `Apple answered HTTP ${end.status}${end.code ? ` ${end.code}` : ""}${end.reason ? ` (${end.reason.slice(0, 200)})` : ""} to ${end.path}`;
+  const journal = end.journal;
+  if (!journal) return `${said}.`;
+  return `${said}, ${duration(end.at - journal.signedInAt)} after sign-in and ${duration(end.at - journal.lastCallAt)} after the last request that worked; ${journal.calls} requests had worked, ${journal.rotations} of them returning a new token${journal.recoveries ? `, and the sign-in token had rescued it ${journal.recoveries} times` : ""}.${end.signInTokenRefused ? " The token from sign-in was refused as well." : ""}`;
 }
 
 /** A request to one CloudKit endpoint, relative to the private database. */
@@ -144,15 +184,54 @@ export class CloudKitGateway extends DurableObject<Env> {
   async call(call: CloudKitCall): Promise<CloudKitResult> {
     return this.serialized(async () => {
       const token = await this.ctx.storage.get<string>("webAuthToken");
-      if (!token) return { ok: false, status: 421, body: {}, authRequired: true };
+      if (!token) {
+        return { ok: false, status: 421, body: {}, authRequired: true, ended: await this.ctx.storage.get<SessionEnd>("sessionEnded") };
+      }
 
-      const { result, next } = await this.send(call, token);
+      let { result, next } = await this.send(call, token);
+      let journal = await this.ctx.storage.get<SessionJournal>("session");
+
+      // A replacement token turned out to stop working within hours, long
+      // before the two weeks the sign-in was good for. The token Apple issued
+      // at sign-in is kept for that case and tried before giving up.
+      let signInTokenRefused: boolean | undefined;
+      if (result.authRequired) {
+        const original = await this.ctx.storage.get<string>("signInToken");
+        if (original && original !== token) {
+          const second = await this.send(call, original);
+          if (second.result.authRequired) {
+            signInTokenRefused = true;
+          } else {
+            console.warn("The iCloud token was refused; the sign-in token still works.");
+            ({ result, next } = second);
+            next ??= original;
+            if (journal) journal = { ...journal, recoveries: (journal.recoveries ?? 0) + 1 };
+          }
+        }
+      }
+
       if (result.authRequired) {
         // The session ended (it lasts two weeks at most). Keep nothing that
-        // could be mistaken for a working token.
+        // could be mistaken for a working token — but keep what Apple said,
+        // so an end that came early can be explained.
+        const ended: SessionEnd = {
+          at: Date.now(),
+          path: call.path,
+          status: result.status,
+          code: typeof result.body?.serverErrorCode === "string" ? result.body.serverErrorCode : undefined,
+          reason: typeof result.body?.reason === "string" ? result.body.reason : undefined,
+          signInTokenRefused,
+          journal,
+        };
+        console.warn("The iCloud session ended:", describeSessionEnd(ended));
+        await this.ctx.storage.put("sessionEnded", ended);
         await this.ctx.storage.delete("webAuthToken");
-      } else if (next) {
-        await this.ctx.storage.put("webAuthToken", next);
+        await this.ctx.storage.delete("signInToken");
+        return { ...result, ended };
+      }
+      if (next) await this.ctx.storage.put("webAuthToken", next);
+      if (journal) {
+        await this.ctx.storage.put("session", { ...journal, calls: journal.calls + 1, rotations: journal.rotations + (next ? 1 : 0), lastCallAt: Date.now() });
       }
       return result;
     });
@@ -173,9 +252,24 @@ export class CloudKitGateway extends DurableObject<Env> {
         return { adopted: false, error: result.body?.reason ?? `HTTP ${result.status}` };
       }
       const adopted = expectedOwner !== "" && constantTimeEqual(userRecordName, expectedOwner);
-      if (adopted) await this.ctx.storage.put("webAuthToken", next ?? token);
+      if (adopted) {
+        await this.ctx.storage.put("webAuthToken", next ?? token);
+        await this.ctx.storage.put("signInToken", token);
+        const now = Date.now();
+        await this.ctx.storage.put("session", { signedInAt: now, calls: 1, rotations: next ? 1 : 0, lastCallAt: now } satisfies SessionJournal);
+        await this.ctx.storage.delete("sessionEnded");
+      }
       return { userRecordName, adopted };
     });
+  }
+
+  /**
+   * Use the session, so it is never idle for long. Run on a schedule: a
+   * session left alone for some hours was refused, and if one still ends,
+   * this narrows down when to the schedule's interval.
+   */
+  async keepAlive(): Promise<void> {
+    if (await this.hasSession()) await this.call({ method: "GET", path: "users/current" });
   }
 
   async hasSession(): Promise<boolean> {
@@ -274,6 +368,7 @@ export interface Gateway {
   call(call: CloudKitCall): Promise<CloudKitResult>;
   verifyAndAdopt(token: string, expectedOwner: string): Promise<{ userRecordName?: string; adopted: boolean; error?: string }>;
   hasSession(): Promise<boolean>;
+  keepAlive(): Promise<void>;
   recordCreation(todoID: string): Promise<void>;
   createdByClaude(todoIDs: string[]): Promise<string[]>;
   admitAnonymous(address: string): Promise<"ok" | "limited" | "spent">;
@@ -293,8 +388,11 @@ export function gateway(env: Env): Gateway {
 // MARK: - Zone access
 
 export class CloudKitAuthError extends Error {
-  constructor() {
-    super("The connection to iCloud has expired. Disconnect and reconnect the TODO connector in Claude, and sign in with Apple again (tick “Keep me signed in” so it lasts two weeks).");
+  constructor(ended?: SessionEnd) {
+    super(
+      "The connection to iCloud has expired. Disconnect and reconnect the TODO connector in Claude, and sign in with Apple again (tick “Keep me signed in” so it lasts two weeks)." +
+        (ended ? ` How it ended: ${describeSessionEnd(ended)}` : ""),
+    );
   }
 }
 
@@ -324,7 +422,7 @@ export function cloudKitBackend(env: Env): TodoStoreBackend {
 
   async function call(call: CloudKitCall): Promise<any> {
     const result = await stub.call(call);
-    if (result.authRequired) throw new CloudKitAuthError();
+    if (result.authRequired) throw new CloudKitAuthError(result.ended);
     if (!result.ok) {
       const reason = result.body?.reason ?? result.body?.serverErrorCode ?? `HTTP ${result.status}`;
       throw new CloudKitError(`iCloud refused the request: ${reason}`);

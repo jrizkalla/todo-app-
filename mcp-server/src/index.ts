@@ -1,6 +1,6 @@
 import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { appleCallback, showConsent, submitConsent } from "./auth";
-import { cloudKitBackend } from "./cloudkit";
+import { cloudKitBackend, gateway } from "./cloudkit";
 import { type Env, allowedRedirectURIs } from "./env";
 import { refuseForeignClient, refuseOverBudget } from "./gate";
 import { handleMCPRequest } from "./mcp";
@@ -96,5 +96,10 @@ export default {
       if (refused) return refused;
     }
     return provider(env).fetch(request, env, ctx);
+  },
+
+  /** The cron trigger in wrangler.jsonc: keep the iCloud session in use. */
+  async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
+    if (!configurationProblem(env)) await gateway(env).keepAlive();
   },
 } satisfies ExportedHandler<Env>;

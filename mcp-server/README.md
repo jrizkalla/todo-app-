@@ -95,7 +95,7 @@ Then connect again from Claude. From then on only that Apple ID is accepted.
 
 ## Things to know
 
-- **Reconnect every two weeks.** Apple's web sign-in lasts at most two weeks (with "Keep me signed in"). When it ends, the tools tell Claude to reconnect. Disconnect and reconnect the connector and sign in again.
+- **Reconnect every two weeks.** Apple's web sign-in lasts at most two weeks (with "Keep me signed in"). When it ends, the tools tell Claude to reconnect. Disconnect and reconnect the connector and sign in again. A session left unused for some hours was refused by Apple, so a cron trigger uses it every 15 minutes, and a refused token is retried with the one from sign-in. If it still ends sooner, the tool's error says how: what Apple answered, how long after sign-in, and how many requests had worked. The same line is in the Worker's logs.
 - **Development vs. production.** Builds you run from Xcode sync to CloudKit's *development* environment, which is the default here. If you install from TestFlight or the App Store, set `CLOUDKIT_ENVIRONMENT` to `production` and create the API token in the Production environment.
 - **Time zone.** Dates are read and written in `TIME_ZONE` (America/Denver, from your Mac). Set `WEEK_STARTS_ON_MONDAY` to match the app's setting.
 - **Lists are close to, not identical to, the app's.** The app's list rules live in Swift. Here, "today" is work scheduled or due today plus anything overdue, "anytime" is filed work with no date, and Focus filters don't apply. `list_todos` documents each list for Claude.
