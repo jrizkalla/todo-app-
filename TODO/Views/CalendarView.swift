@@ -190,6 +190,7 @@ private struct RangedCalendarView: View {
         self._pageOrigin = pageOrigin
         // Only the first value takes; later initializations keep the state.
         self._scrolledPage = State(initialValue: pageIndex.wrappedValue)
+        self._restingPage = State(initialValue: pageIndex.wrappedValue)
         self.createRequest = createRequest
         self.onShowList = onShowList
         self.windowID = windowID
@@ -330,6 +331,10 @@ private struct RangedCalendarView: View {
     /// initializer so the scroll view opens on the right page rather than at
     /// the start of the window.
     @State private var scrolledPage: Int?
+
+    /// The page the scroll last came to rest on, for deciding which pages are
+    /// built. See `PagerWindow`.
+    @State private var restingPage = 0
 
     /// How many pages exist either side of the origin. Large enough that
     /// recentring is invisible, small enough to stay cheap.
@@ -739,8 +744,20 @@ private struct RangedCalendarView: View {
             // the four hundred in the window.
             LazyHStack(spacing: 0) {
                 ForEach(pageRange, id: \.self) { offset in
-                    dayPage(for: offset, isActive: offset == pageIndex)
-                        .containerRelativeFrame(.horizontal)
+                    Group {
+                        // Only the pages that can be seen are built — see
+                        // `PagerWindow`. The lazy stack lays out every page
+                        // before the one on screen, which was two hundred hour
+                        // grids each time the day level opened.
+                        if PagerWindow.isBuilt(
+                            offset, current: pageIndex, resting: restingPage, scrolled: scrolledPage
+                        ) {
+                            dayPage(for: offset, isActive: offset == pageIndex)
+                        } else {
+                            Color.clear
+                        }
+                    }
+                    .containerRelativeFrame(.horizontal)
                 }
             }
             .scrollTargetLayout()
@@ -752,7 +769,9 @@ private struct RangedCalendarView: View {
         // follows the finger, so acting on it directly would bring back the
         // mid-swipe updates this replaced.
         .onScrollPhaseChange { _, phase in
-            guard phase == .idle, let settled = scrolledPage, settled != pageIndex else { return }
+            guard phase == .idle, let settled = scrolledPage else { return }
+            restingPage = settled
+            guard settled != pageIndex else { return }
             pageIndex = settled
         }
         .onChange(of: pageIndex) { _, newValue in
@@ -775,6 +794,7 @@ private struct RangedCalendarView: View {
             pageOrigin = anchor
             pageIndex = 0
             scrolledPage = 0
+            restingPage = 0
         }
         #else
         // No paged scroll view on macOS; the chevrons in the header are the way to
@@ -848,6 +868,7 @@ private struct RangedCalendarView: View {
         let anchor = date(forPage: pageIndex)
         pageOrigin = anchor
         pageIndex = 0
+        restingPage = 0
     }
 
     // MARK: Header

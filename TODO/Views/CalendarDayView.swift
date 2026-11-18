@@ -97,6 +97,9 @@ struct CalendarWeekStrip: View {
     @State private var pageIndex = 0
     @State private var scrolledPage: Int? = 0
 
+    /// The week the scroll last came to rest on. See `PagerWindow`.
+    @State private var restingPage = 0
+
     @Namespace private var selection
 
     private static let window = 520
@@ -119,8 +122,16 @@ struct CalendarWeekStrip: View {
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 0) {
                     ForEach(-Self.window...Self.window, id: \.self) { offset in
-                        week(offset)
-                            .containerRelativeFrame(.horizontal)
+                        Group {
+                            if PagerWindow.isBuilt(
+                                offset, current: pageIndex, resting: restingPage, scrolled: scrolledPage
+                            ) {
+                                week(offset)
+                            } else {
+                                Color.clear
+                            }
+                        }
+                        .containerRelativeFrame(.horizontal)
                     }
                 }
                 .scrollTargetLayout()
@@ -129,7 +140,9 @@ struct CalendarWeekStrip: View {
             .scrollIndicators(.hidden)
             .scrollPosition(id: $scrolledPage)
             .onScrollPhaseChange { _, phase in
-                guard phase == .idle, let settled = scrolledPage, settled != pageIndex else { return }
+                guard phase == .idle, let settled = scrolledPage else { return }
+                restingPage = settled
+                guard settled != pageIndex else { return }
                 // Swiped to another week: the same weekday there.
                 let weeks = settled - pageIndex
                 pageIndex = settled
@@ -150,6 +163,7 @@ struct CalendarWeekStrip: View {
             origin = calendar.dateInterval(of: .weekOfYear, for: day)?.start ?? day
             pageIndex = 0
             scrolledPage = 0
+            restingPage = 0
             return
         }
         pageIndex = target
@@ -239,6 +253,9 @@ struct CalendarDayListPager: View {
     @State private var pageIndex = 0
     @State private var scrolledPage: Int? = 0
 
+    /// The page the scroll last came to rest on. See `PagerWindow`.
+    @State private var restingPage = 0
+
     private static let window = 1000
 
     init(
@@ -272,7 +289,9 @@ struct CalendarDayListPager: View {
         .scrollIndicators(.hidden)
         .scrollPosition(id: $scrolledPage)
         .onScrollPhaseChange { _, phase in
-            guard phase == .idle, let settled = scrolledPage, settled != pageIndex else { return }
+            guard phase == .idle, let settled = scrolledPage else { return }
+            restingPage = settled
+            guard settled != pageIndex else { return }
             pageIndex = settled
             selectedDay = day(for: settled)
         }
@@ -288,6 +307,7 @@ struct CalendarDayListPager: View {
             origin = calendar.startOfDay(for: day)
             pageIndex = 0
             scrolledPage = 0
+            restingPage = 0
             return
         }
         pageIndex = target
@@ -304,17 +324,95 @@ struct CalendarDayListPager: View {
 
     private func page(_ offset: Int) -> some View {
         let day = day(for: offset)
-        return TodoListView(
-            destination: .forCalendarDay(day, calendar: calendar),
-            selectedTodo: $selectedTodo,
-            createRequest: Binding(
-                get: { createRequests[day] ?? 0 },
-                set: { createRequests[day] = $0 }
+        return CalendarDayListPage(
+            day: day,
+            isBuilt: PagerWindow.isBuilt(
+                offset, current: pageIndex, resting: restingPage, scrolled: scrolledPage
             ),
-            windowID: windowID,
             isShowing: isShowing && offset == pageIndex,
-            calendarDay: day
+            createCount: createRequests[day] ?? 0,
+            windowID: windowID,
+            selectedTodo: $selectedTodo,
+            createRequests: $createRequests
         )
+        .equatable()
+    }
+}
+
+/// One page of `CalendarDayListPager`: the day's list once it is near the
+/// screen, and an empty page of the same size before then.
+///
+/// Equatable on what it shows, so the pager answering a scroll — which it does
+/// several times a swipe — leaves every page alone that the scroll did not
+/// change. Without that, each answer rebuilt every list the pager had laid
+/// out, and the lazy stack lays out every page before the one on screen: a
+/// thousand lists, each building its query afresh and fetching from the store,
+/// several times a swipe.
+///
+/// The bindings are left out of the comparison: a page only hands them on, and
+/// the list reading through them follows them by itself. The create request
+/// for this page's day is compared, as `createCount`, because the binding the
+/// list watches is made here.
+private struct CalendarDayListPage: View, Equatable {
+    let day: Date
+    let isBuilt: Bool
+    let isShowing: Bool
+    let createCount: Int
+    let windowID: UUID?
+    @Binding var selectedTodo: Todo?
+    @Binding var createRequests: [Date: Int]
+
+    @Environment(AppSettings.self) private var settings
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.day == rhs.day
+            && lhs.isBuilt == rhs.isBuilt
+            && lhs.isShowing == rhs.isShowing
+            && lhs.createCount == rhs.createCount
+            && lhs.windowID == rhs.windowID
+    }
+
+    var body: some View {
+        if isBuilt {
+            TodoListView(
+                destination: .forCalendarDay(day, calendar: settings.calendar),
+                selectedTodo: $selectedTodo,
+                createRequest: Binding(
+                    get: { createRequests[day] ?? 0 },
+                    set: { createRequests[day] = $0 }
+                ),
+                windowID: windowID,
+                isShowing: isShowing,
+                calendarDay: day
+            )
+        } else {
+            // The list's own background: a plain list on the system one.
+            Color.clear
+        }
+    }
+}
+
+/// Which pages of the calendar's long sideways pagers are built.
+///
+/// The day pagers — the list, the grid and the week strip — page through a
+/// window of hundreds of pages either side of the one they open on, so a swipe
+/// never runs out. A lazy stack scrolled to the middle of such a window lays
+/// out every page before it, though, and keeps them; building the real content
+/// of each was what made the day level slow to open and to swipe. Only the
+/// pages that can be seen are built:
+///
+/// - the page on screen and one either side, which a swipe brings in;
+/// - the same around the page the scroll last rested on, so a jump animated
+///   from there to somewhere else — the week strip, Today — leaves with its
+///   page still drawn while the new one is built ahead of it;
+/// - the page the scroll position is on, for a second swipe started before
+///   the first one settled.
+///
+/// Every other page is an empty one of the same size, which the lazy stack
+/// lays out for almost nothing.
+enum PagerWindow {
+    static func isBuilt(_ offset: Int, current: Int, resting: Int, scrolled: Int?) -> Bool {
+        abs(offset - current) <= 1 || abs(offset - resting) <= 1 || offset == scrolled
     }
 }
 #endif
