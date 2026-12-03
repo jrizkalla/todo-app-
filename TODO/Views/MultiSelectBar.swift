@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The action bar that appears once rows are selected.
+/// The action bar that appears once a row, or several, are selected.
 ///
 /// Everything the row's own context menu offers, applied to the whole
 /// selection. The split between the buttons on the bar and the items behind
@@ -61,6 +61,11 @@ struct MultiSelectBar: View {
 
                 overflowMenu
             }
+            // Disabled rather than hidden while the count is zero: the bar is
+            // on screen because iOS's Select mode is on, and buttons that
+            // vanished as the last row was deselected would make it jump
+            // about. Only the actions — Done has to stay live.
+            .disabled(count == 0)
 
             Spacer(minLength: 8)
 
@@ -69,11 +74,6 @@ struct MultiSelectBar: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .glassCard(cornerRadius: Theme.Metrics.panelCornerRadius)
-        // Disabled rather than hidden while the count is zero: the bar is on
-        // screen because iOS's Select mode is on, and a bar whose buttons
-        // vanished as the last row was deselected would jump about as the user
-        // built their selection up.
-        .disabled(count == 0)
         .animation(Theme.Animation.quick, value: count == 0)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(count) selected")
@@ -110,10 +110,7 @@ struct MultiSelectBar: View {
             // out of the mode and has to stay readable.
             .fixedSize()
             .layoutPriority(1)
-            // Always live: it is the way out of the mode, including out of an
-            // empty selection, so it is deliberately outside the disable above.
-            .disabled(false)
-            .accessibilityHint("Leave multiple selection")
+            .accessibilityHint("Clear the selection")
     }
 
     /// The actions that did not earn a place on the bar itself.

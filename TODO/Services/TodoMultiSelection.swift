@@ -1,8 +1,12 @@
 import Foundation
 import Observation
 
-/// Which rows the user has picked out to act on together, and what the
-/// platform's selection gestures do to that set.
+/// Which rows the user has selected, and what the platform's selection gestures
+/// do to that set.
+///
+/// One row and several are the same selection: the row a tap or an arrow key
+/// lands on is simply a set of one, so it is drawn, acted on and put down the
+/// way ten are.
 ///
 /// Deliberately free of SwiftUI and of `Todo`, for the same reasons as
 /// `KeyboardCursor` beside it: it works on ids alone, so the list and anything
@@ -50,6 +54,17 @@ struct TodoMultiSelection: Equatable {
 
     func contains(_ id: UUID) -> Bool { ids.contains(id) }
 
+    /// The selected row, when there is exactly one — what the things only one
+    /// row can do, like editing its title in place, are about.
+    var sole: UUID? { ids.count == 1 ? ids.first : nil }
+
+    /// Select this row alone.
+    mutating func select(_ id: UUID) {
+        ids = [id]
+        anchor = id
+        extent = []
+    }
+
     // MARK: Gestures
 
     /// How a click or tap on a row was modified.
@@ -71,8 +86,7 @@ struct TodoMultiSelection: Equatable {
     mutating func apply(_ gesture: Gesture, to id: UUID, in order: [UUID]) {
         switch gesture {
         case .replace:
-            ids = [id]
-            anchor = id
+            select(id)
 
         case .toggle:
             if ids.contains(id) {
@@ -134,6 +148,26 @@ struct TodoMultiSelection: Equatable {
         return previous
     }
 
+    // MARK: Arrow keys
+
+    /// Move to the row above or below, leaving it the only one selected.
+    ///
+    /// Several selected rows narrow to one, carrying on from the row last
+    /// clicked, as in any Mac list. At either end of the list there is nowhere
+    /// to go, so they narrow to that row itself.
+    ///
+    /// - Returns: whether the selection changed.
+    @discardableResult
+    mutating func move(_ direction: KeyboardCursor.Direction, in order: [UUID]) -> Bool {
+        let before = ids
+        var cursor = KeyboardCursor(selection: anchor ?? sole)
+        cursor.move(direction, in: order)
+        guard let landed = cursor.selection else { return false }
+        isExplicit = false
+        select(landed)
+        return ids != before
+    }
+
     // MARK: Swiping
 
     /// iOS's swipe-to-select: flip one row, and turn the mode on if it is not
@@ -174,9 +208,21 @@ struct TodoMultiSelection: Equatable {
     /// are gone would have the action bar reporting a count the user cannot
     /// see. Losing every row ends the mode, as putting the last one down does:
     /// completing the whole batch is the end of it.
-    mutating func reconcile(with order: [UUID]) {
+    ///
+    /// - Parameter previousOrder: where the rows were before. When given, a
+    ///   lone selected row that leaves hands the selection to its nearest
+    ///   surviving neighbour, so the arrow keys keep their place.
+    mutating func reconcile(with order: [UUID], previousOrder: [UUID]? = nil) {
         guard !ids.isEmpty else { return }
         let visible = Set(order)
+        if let sole, let previousOrder, !visible.contains(sole) {
+            var cursor = KeyboardCursor(selection: sole)
+            cursor.reconcile(with: order, previousOrder: previousOrder)
+            if let neighbour = cursor.selection {
+                select(neighbour)
+                return
+            }
+        }
         ids.formIntersection(visible)
         if ids.isEmpty {
             clear()
@@ -189,7 +235,7 @@ struct TodoMultiSelection: Equatable {
     }
 }
 
-/// Whether *some* list on screen is in multi-select, for the parts of the app
+/// Whether *some* list on screen has its selection bar up, for the parts of the app
 /// that are not the list.
 ///
 /// Only one thing reads it: the app-wide create button, which floats over the

@@ -32,41 +32,28 @@ enum Theme {
         /// stay in step when either is retuned.
         static let checkboxCornerRadius: CGFloat = 5
 
-        // MARK: Select mode
+        // MARK: Selection
 
-        /// The tint behind picked rows in iOS's Select mode. Light enough that
-        /// a run of them stays readable as rows rather than one blue slab.
-        static let selectionBlockOpacity: Double = 0.2
+        /// The tint behind selected rows. Light enough that a run of them
+        /// stays readable as rows rather than one slab of colour.
+        static let selectionOpacity: Double = 0.16
         /// The same on a dark appearance, where the light mix onto black is
         /// too close to black to show.
-        static let selectionBlockOpacityDark: Double = 0.38
-        /// Rounding of a run of picked rows, at its two ends only.
-        static let selectionBlockCornerRadius: CGFloat = 10
-        /// The selection circle each row grows at its trailing edge.
-        static let selectionCircleSize: CGFloat = 22
+        static let selectionOpacityDark: Double = 0.32
+        /// Rounding of a run of selected rows, at its two ends only.
+        static let selectionCornerRadius: CGFloat = 10
 
-        // MARK: Selected-row shadow
+        /// Space above and below a row's lines, inside its selection tint.
+        static let rowPadding: CGFloat = 5
+        /// Gap between a row's title and the lines under it.
+        static let rowLineSpacing: CGFloat = 8
 
-        /// Blur radius of the lift under an expanded row.
-        ///
-        /// Tighter than it used to be. A 20pt blur on a card this size reads as
-        /// haze rather than as lift, and — because a shadow needs that much
-        /// clear space on every side — it was also what made the row impossible
-        /// to fit inside a `List` cell without being clipped.
+        // MARK: Drag shadow
+
+        /// The lift under a row being dragged. Nothing at rest has a shadow.
         static let rowShadowRadius: CGFloat = 8
         static let rowShadowOpacity: Double = 0.14
-        /// Pushed down slightly, so the card reads as lit from above rather
-        /// than glowing evenly in all directions.
         static let rowShadowOffset: CGFloat = 2
-
-        /// Clear space reserved around a row for its shadow to fall into.
-        ///
-        /// Derived from the shadow itself rather than eyeballed: the blur
-        /// reaches roughly its radius in every direction, plus the downward
-        /// offset. Too small and the `List` clips the blur square — which is
-        /// exactly the artefact this exists to prevent — so the two numbers
-        /// have to move together.
-        static let rowShadowMargin: CGFloat = rowShadowRadius + rowShadowOffset
 
         /// Gap between consecutive to-do rows.
         ///
@@ -213,8 +200,8 @@ enum Theme {
 
     /// Motion, tuned to feel immediate rather than decorative.
     ///
-    /// Four springs, from quickest to most substantial, and every animated
-    /// change in the app picks one of them. The point is not that each is
+    /// A handful of curves, from quickest to most substantial, and every
+    /// animated change in the app picks one of them. The point is not that each is
     /// individually perfect but that they are *shared*: two surfaces animating
     /// the same kind of change at different speeds is what makes an interface
     /// feel loose, and it is the failure mode a per-call-site `.easeInOut`
@@ -233,14 +220,14 @@ enum Theme {
         /// Rows entering and leaving a list, and content swapping in place.
         static let listChange: SwiftUI.Animation = .spring(response: 0.3, dampingFraction: 0.85)
 
-        /// A to-do row growing open to expose its notes, and closing again.
-        ///
-        /// Slightly longer and softer than `toggle`: this moves the rows below
-        /// it down the screen, and a fast spring on that much travel reads as a
-        /// jolt. The damping is just under critical, so the row settles with a
-        /// hint of give — enough to feel like it grew rather than jumped, and
-        /// short of the bounce that would make a list look springy.
-        static let rowExpand: SwiftUI.Animation = .spring(response: 0.35, dampingFraction: 0.82)
+        /// A row being selected or put down. A short fade with no bounce:
+        /// nothing moves, so there is nothing for a spring to settle.
+        static let selection: SwiftUI.Animation = .easeOut(duration: 0.15)
+
+        /// A to-do row opening to show its notes while it is being edited, and
+        /// closing again. Smooth rather than springy, since it carries the
+        /// rows below with it.
+        static let rowExpand: SwiftUI.Animation = .smooth(duration: 0.25)
 
         /// The most substantial: panels, sheets, and moving between days.
         /// Still under a third of a second.
@@ -275,7 +262,7 @@ enum Theme {
 }
 
 extension Color {
-    /// Fill behind the expanded row's card.
+    /// Fill behind a row lifted off the list, by a swipe or a drag.
     ///
     /// The system's own background colour rather than a literal white, so the
     /// card stays lighter than the list it sits on in *both* appearances — a

@@ -349,12 +349,15 @@ private struct TodoRowRenderHost: View {
     let todo: Todo
     var isSelected: Bool = false
     @FocusState private var focused: UUID?
+    @FocusState private var focusedNotes: UUID?
 
     var body: some View {
         TodoRow(
             todo: todo,
             showsSpace: true,
             isSelected: isSelected,
+            isSoleSelection: isSelected,
+            isEditing: isSelected,
             onToggle: { _ in },
             onSelectState: { _ in },
             onTitleChange: { _ in },
@@ -362,7 +365,8 @@ private struct TodoRowRenderHost: View {
             menu: { AnyView(EmptyView()) },
             onSubmitTitle: {},
             onShowDetail: { _ in },
-            focusedTodoID: $focused
+            focusedTodoID: $focused,
+            focusedNotesID: $focusedNotes
         )
     }
 }

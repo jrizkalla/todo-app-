@@ -465,10 +465,17 @@ private struct TodoDraggableModifier: ViewModifier {
             // press inside the focused title goes to the text field for caret
             // placement and selection — the behaviour the old `if` branch was
             // protecting.
+            //
+            // macOS only. `.gesture` also switches off every gesture *inside*
+            // the row, which on iOS left the notes, the chevron and the
+            // checkbox dead for as long as the title had the caret. A drag
+            // there starts with a long press, which the field already keeps.
+            #if os(macOS)
             .highPriorityGesture(
                 DragGesture(minimumDistance: 0),
                 including: isEnabled ? [] : .gesture
             )
+            #endif
     }
 }
 

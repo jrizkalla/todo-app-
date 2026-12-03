@@ -193,7 +193,88 @@ struct TodoMultiSelectionTests {
         #expect(selection.ids == Set(order))
     }
 
+    // MARK: One row
+
+    /// One selected row is the same selection as several: the bar is up for it.
+    @Test func selectingOneRowIsAnActiveSelection() {
+        var selection = TodoMultiSelection()
+        selection.select(order[1])
+
+        #expect(selection.isActive)
+        #expect(selection.sole == order[1])
+    }
+
+    /// iOS's flow: tap one, tap another to add it, tap both again to finish.
+    @Test func aSecondRowJoinsTheFirst() {
+        var selection = TodoMultiSelection()
+        selection.select(order[1])
+        selection.apply(.toggle, to: order[3], in: order)
+
+        #expect(selection.ids == [order[1], order[3]])
+        #expect(selection.sole == nil)
+
+        selection.apply(.toggle, to: order[1], in: order)
+        #expect(selection.sole == order[3])
+
+        selection.apply(.toggle, to: order[3], in: order)
+        #expect(!selection.isActive)
+    }
+
+    // MARK: Arrow keys
+
+    @Test func arrowsStartAtAnEndOfTheList() {
+        var down = TodoMultiSelection()
+        down.move(.down, in: order)
+        #expect(down.sole == order.first)
+
+        var up = TodoMultiSelection()
+        up.move(.up, in: order)
+        #expect(up.sole == order.last)
+    }
+
+    /// Several rows narrow to one, carrying on from the row last clicked.
+    @Test func arrowsCarryOnFromTheAnchor() {
+        var selection = TodoMultiSelection()
+        selection.select(order[0])
+        selection.apply(.toggle, to: order[2], in: order)
+
+        let moved = selection.move(.down, in: order)
+        #expect(moved)
+        #expect(selection.ids == [order[3]])
+    }
+
+    @Test func arrowsAtTheEndNarrowToTheRowTheyStartedFrom() {
+        var selection = TodoMultiSelection()
+        selection.select(order[0])
+        selection.apply(.toggle, to: order[4], in: order)
+
+        let narrowed = selection.move(.down, in: order)
+        #expect(narrowed)
+        #expect(selection.ids == [order[4]])
+
+        let movedAgain = selection.move(.down, in: order)
+        #expect(!movedAgain)
+    }
+
     // MARK: Reconciling
+
+    /// On a Mac, completing the one selected row passes the selection on.
+    @Test func aLoneRowLeavingPassesTheSelectionToItsNeighbour() {
+        var selection = TodoMultiSelection()
+        selection.select(order[1])
+        selection.reconcile(with: [order[0], order[2]], previousOrder: Array(order[0...2]))
+
+        #expect(selection.sole == order[2])
+    }
+
+    /// Without a previous order, as on iOS, it simply ends.
+    @Test func aLoneRowLeavingEndsTheSelectionWithoutAPreviousOrder() {
+        var selection = TodoMultiSelection()
+        selection.select(order[1])
+        selection.reconcile(with: [order[0], order[2]])
+
+        #expect(!selection.isActive)
+    }
 
     /// Completing a batch in Today filters every one of them out; the count on
     /// the bar must not go on naming rows that are gone.
@@ -246,9 +327,8 @@ struct TodoMultiSelectionTests {
 /// what a regression would break silently.
 struct RowClickIntentTests {
 
-    /// The case that matters most: nothing about an ordinary click changed.
-    /// Multi-select is additive, and a plain click still expands the row.
-    @Test func aPlainClickIsUnchanged() {
+    /// An ordinary click selects the row alone.
+    @Test func anUnmodifiedClickIsPlain() {
         #expect(RowClickIntent.resolve(modifiers: [], isSelecting: false) == .plain)
     }
 

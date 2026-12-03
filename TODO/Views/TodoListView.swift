@@ -282,30 +282,37 @@ private struct DestinationTodoList: View {
     /// or the context menu.
     @State private var repeatingTodo: Todo?
 
-    /// Where the arrow keys are pointing.
+    /// The selected rows: one after a tap or an arrow key, several once more
+    /// are added, none most of the time.
     ///
     /// Separate from `focusedTodoID`, which is text-field focus: a row can be
-    /// keyboard-selected without the caret being in its title, and that
-    /// distinction is what lets Cmd+K toggle a row rather than typing into it.
-    @State private var cursor = KeyboardCursor()
-
-    /// The rows picked out to act on together, if any.
+    /// selected without the caret being in its title, and that distinction is
+    /// what lets Cmd+K toggle a row rather than typing into it.
+    @State private var selection = TodoMultiSelection()
+    /// The row the caret is in, title or notes.
     ///
-    /// A third notion of "current row" beside the cursor and the caret, and
-    /// deliberately so: the cursor is *one* row the user is reading, while this
-    /// is a set they have gathered up to act on. Empty almost all the time —
-    /// see `TodoMultiSelection.isActive` for when the bar appears.
-    @State private var multiSelection = TodoMultiSelection()
+    /// Settled a turn behind the two focus states rather than read from them:
+    /// moving from a title to its notes leaves neither focused for a moment,
+    /// and the row must not close and reopen in between.
+    @State private var editingID: UUID?
+    /// The row just created and still being typed into for the first time.
+    ///
+    /// On iOS it is put down once typing ends: creating a to-do is not a way
+    /// of asking to select things.
+    @State private var draftID: UUID?
+    /// The new row that is still to take the caret.
+    ///
+    /// The list only builds rows near the screen, so one created past the end
+    /// of it has no field to focus yet. The row takes the caret itself once it
+    /// exists — see `TodoRow.wantsCaret` — and the list scrolls to it if need
+    /// be.
+    @State private var awaitingCaretID: UUID?
     /// Set while the bulk scheduling panel is open.
     @State private var isSchedulingSelection = false
     /// Set while the bulk "move to" picker is open.
     @State private var isMovingSelection = false
     /// Set while confirming a bulk delete.
     @State private var isConfirmingBulkDelete = false
-    /// The last row order the cursor was reconciled against, so a row vanishing
-    /// can be resolved to its nearest surviving neighbour.
-    @State private var lastRowOrder: [UUID] = []
-
     /// What the user has typed into the pull-down search field, if anything.
     @State private var searchText = ""
 
@@ -328,6 +335,8 @@ private struct DestinationTodoList: View {
     @State private var notesEditTask: Task<Void, Never>?
     /// The row whose title field is focused. There is no separate edit mode.
     @FocusState private var focusedTodoID: UUID?
+    /// The row whose notes field is focused.
+    @FocusState private var focusedNotesID: UUID?
     /// Whether the search field holds the keyboard, so Cmd+F can put it there.
     @FocusState private var isSearchFocused: Bool
 
@@ -425,8 +434,7 @@ private struct DestinationTodoList: View {
             // so `RootView` does the creating and hands the row over.
             .onChange(of: capturedTodo?.wrappedValue) { _, captured in
                 guard let captured, !isShowingCalendar else { return }
-                withAnimation(Theme.Animation.rowExpand) { cursor.select(captured) }
-                focusedTodoID = captured
+                beginDraft(captured)
                 capturedTodo?.wrappedValue = nil
             }
             // A calendar page leaves the title to the calendar, which names
@@ -488,7 +496,7 @@ private struct DestinationTodoList: View {
             // to a screen they did not open it on. The query goes with it: a search
             // typed in one list has no meaning in the next.
             .onChange(of: destination) { _, _ in
-                focusedTodoID = nil
+                dropCaret()
                 searchText = ""
             }
             // Any panel raised from this list closes with it.
@@ -507,13 +515,20 @@ private struct DestinationTodoList: View {
                 repeatingTodo = nil
                 schedulingTodo = nil
                 movingTodo = nil
+                if awaitingCaretID != nil { dropCaret() }
             }
             .onChange(of: focusedTodoID) { previous, current in
                 handleFocusChange(from: previous, to: current)
-                // Typing in a row is also a way of choosing it, so the cursor
-                // follows the caret. Without this, Cmd+K after clicking into a
-                // title would act on whatever the arrows last pointed at.
-                if let current { cursor.select(current) }
+                caretMoved(to: current)
+            }
+            // Only the one selected row can be edited, so the selection moving
+            // on from a row ends that, however it moved.
+            .onChange(of: selection.sole) { _, sole in
+                if let editingID, editingID != sole { dropCaret() }
+            }
+            .onChange(of: focusedNotesID) { previous, current in
+                handleNotesFocusChange(from: previous)
+                caretMoved(to: current)
             }
     }
 
@@ -530,23 +545,22 @@ private struct DestinationTodoList: View {
             // On macOS the system drew it as a ring around the entire pane, so
             // tapping one row lit up the whole list along with it.
             .focusEffectDisabled()
-            // Arrow keys drive the cursor whenever the caret is not in a text
+            // Arrow keys move the selection whenever the caret is not in a text
             // field — in a field the arrows belong to the text, which is why this
             // defers rather than competing for them.
             .onKeyPress(.upArrow) { moveCursor(.up) }
             .onKeyPress(.downArrow) { moveCursor(.down) }
-            // Escape leaves multi-select, the same key that closes every other
-            // transient thing in the app, and otherwise puts down the row the
-            // cursor is on. See `handleEscape`.
+            // Escape puts the selection down, the same key that closes every
+            // other transient thing in the app. See `handleEscape`.
             .onKeyPress(.escape) { handleEscape() ? .handled : .ignored }
             #if os(macOS)
             // AppKit can route Escape as `cancelOperation:` instead of a key
             // press; this catches it there. Whichever fires first consumes it.
             .onExitCommand { _ = handleEscape() }
             #endif
-            // Return opens whatever the cursor is on, matching a double-click.
+            // Return opens the selected row, matching a double-click.
             .onKeyPress(.return) {
-                guard focusedTodoID == nil, let todo = cursorTodo else { return .ignored }
+                guard focusedTodoID == nil, focusedNotesID == nil, let todo = soleTodo else { return .ignored }
                 showDetail(for: todo)
                 return .handled
             }
@@ -557,21 +571,17 @@ private struct DestinationTodoList: View {
             ) { command in
                 perform(command)
             }
-            // Keeps the cursor on something real, and the selection free of
-            // rows that have left, as the list changes underneath them.
-            //
-            // One observer for both rather than the two this used to be: each
-            // `onChange(of:)` re-evaluated the row order independently, and
-            // that order is the expensive value — a full query chain plus a
-            // `nestedSubtasks` walk. They watch the same thing and are cheap to
-            // run together.
+            // Keeps the selection free of rows that have left as the list
+            // changes underneath it.
             .onChange(of: order) { previous, current in
-                cursor.reconcile(with: current, previousOrder: previous)
-                lastRowOrder = current
-                multiSelection.reconcile(with: current)
+                #if os(macOS)
+                // On a Mac a lone row that leaves — completed out of Today —
+                // passes the selection on, so the arrow keys keep their place.
+                selection.reconcile(with: current, previousOrder: previous)
+                #else
+                selection.reconcile(with: current)
+                #endif
             }
-            // A cursor from one list means nothing in the next.
-            .onChange(of: destination) { _, _ in cursor.select(nil) }
     }
 
     /// The chips, sheets and dialogs raised from this list.
@@ -713,22 +723,21 @@ private struct DestinationTodoList: View {
             )
     }
 
+    /// Whether the action bar is up: something is selected, or iOS's Select
+    /// mode is on, and nobody is typing. While the caret is in a row the space
+    /// at the bottom belongs to the keyboard and the suggestion chips.
+    private var showsSelectionBar: Bool { selection.isActive && editingID == nil }
+
     /// Keeping the selection, its bar, and the shell in step.
     private func multiSelectHandling(_ content: some View, rows: [Todo], order: [UUID]) -> some View {
         content
             // A selection assembled in one list means nothing in the next, and the
             // bar would otherwise sit over rows it was never about.
-            .onChange(of: destination) { _, _ in multiSelection.clear() }
+            .onChange(of: destination) { _, _ in selection.clear() }
             // Tell the shell, so the floating create button gets out of the bar's
             // corner. See `MultiSelectPresence`.
-            .onChange(of: multiSelection.isActive) { _, active in
-                MultiSelectPresence.shared.setActive(active)
-                // The expanded row stands down once several are being picked.
-                // Left open, it is one row in two states at once — live fields
-                // and a chevron beside rows that have neither — and in iOS's
-                // mode its title field took the tap meant to select it, so it
-                // could never join the selection.
-                if active { collapseCursorRow() }
+            .onChange(of: showsSelectionBar) { _, shows in
+                MultiSelectPresence.shared.setActive(shows)
             }
             // A list left with a selection still up — switching tabs, or the pane
             // being torn down — must not leave the button hidden behind it.
@@ -737,27 +746,23 @@ private struct DestinationTodoList: View {
             .toolbar {
                 if showsToolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    // The way in on a phone, where there are no modifier keys to
-                    // say "and this one too". Toggles, so the same control is also
-                    // the way back out.
+                    // A way in that does not need a row to start from, and the
+                    // way back out of any selection.
                     Button {
-                        withAnimation(Theme.Animation.rowExpand) {
-                            if multiSelection.isActive {
-                                multiSelection.clear()
-                            } else {
-                                focusedTodoID = nil
-                                multiSelection.beginExplicit()
-                            }
+                        if selection.isActive {
+                            endSelection()
+                        } else {
+                            withAnimation(Theme.Animation.selection) { selection.beginExplicit() }
                         }
                     } label: {
                         Label(
-                            multiSelection.isActive ? "Done" : "Select",
-                            systemImage: multiSelection.isActive
+                            selection.isActive ? "Done" : "Select",
+                            systemImage: selection.isActive
                                 ? "checkmark.circle.fill"
                                 : "checklist"
                         )
                     }
-                    .help("Select several to-dos to act on together")
+                    .help("Select to-dos to act on")
                 }
                 }
             }
@@ -789,7 +794,7 @@ private struct DestinationTodoList: View {
             .todoDropTarget(destination, store: store)
             // The bar goes over the whole pane, so it stays put while the list
             // scrolls underneath it.
-            .multiSelectBar(isPresented: multiSelection.isActive) { multiSelectBar(rows: rows) }
+            .multiSelectBar(isPresented: showsSelectionBar) { multiSelectBar(rows: rows) }
     }
 
     /// The list, plus its search field.
@@ -843,6 +848,7 @@ private struct DestinationTodoList: View {
                 emptyState
             }
         } else {
+            ScrollViewReader { proxy in
             List {
                 // What the project itself is scheduled for, above the work it
                 // holds. Shown only for a project — the cross-cutting lists are
@@ -920,9 +926,9 @@ private struct DestinationTodoList: View {
 
             }
             .onScrollPhaseChange { oldPhase, newPhase in
-                if newPhase == .decelerating {
-                    clearSelection()
-                }
+                // Scrolling away takes the caret out of its row. The selection
+                // stays: scrolling is how the next row to add is reached.
+                if newPhase == .decelerating { dropCaret() }
             }
             .listStyle(.plain)
             // A plain list on macOS draws flush to the pane edges, which puts
@@ -938,6 +944,8 @@ private struct DestinationTodoList: View {
             // inline title editing.
             .scrollDismissesKeyboard(.interactively)
             .animation(Theme.Animation.listChange, value: visibleTodos.map(\.uuid))
+            .task(id: awaitingCaretID) { await revealDraft(with: proxy) }
+            }
             // The coordinate space these are measured against is declared in
             // `droppableList`, alongside the drop target that reports the
             // pointer, so both sides share an origin.
@@ -952,15 +960,15 @@ private struct DestinationTodoList: View {
             TodoRow(
                 todo: todo,
                 showsSpace: showsSpaceBadge,
-                // The cursor is the expanded row. Deliberately not
-                // `selectedTodo`: that binding *presents the
-                // editor* — it pushes the detail page on iOS and
-                // opens the popover on macOS — so expanding a row
-                // through it skipped the first stage of the tap
-                // and opened the detail on a single tap.
-                isSelected: cursor.selection == todo.uuid,
-                isMultiSelected: multiSelection.contains(todo.uuid),
-                selectionMark: marks[todo.uuid],
+                // Deliberately not `selectedTodo`: that binding *presents the
+                // editor* — it pushes the detail page on iOS and opens the
+                // popover on macOS.
+                isSelected: selection.contains(todo.uuid),
+                isSoleSelection: selection.sole == todo.uuid,
+                isEditing: editingID == todo.uuid,
+                wantsCaret: awaitingCaretID == todo.uuid,
+                showsSelectionCircle: showsSelectionCircles,
+                selectionMark: marks[todo.uuid] ?? SelectionMark(),
                 onToggle: { _ in handleToggle(todo) },
                 onSelectState: { handleSetState(todo, to: $0) },
                 onTitleChange: { handleTitleChange($0, for: todo) },
@@ -969,7 +977,8 @@ private struct DestinationTodoList: View {
                 onSubmitTitle: { createTodoAfterSubmit(from: todo) },
                 onShowDetail: { _ in showDetail(for: todo) },
                 onEditRecurrence: { openRecurrence(for: $0) },
-                focusedTodoID: $focusedTodoID
+                focusedTodoID: $focusedTodoID,
+                focusedNotesID: $focusedNotesID
             )
             .modifiedBy {
                 swipeToSelect($0, todo: todo, verticalBleed: EdgeInsets(
@@ -977,26 +986,23 @@ private struct DestinationTodoList: View {
                     bottom: subtasks.isEmpty ? rowInsets.bottom : 0, trailing: 0
                 ))
             }
-            // The tap that expands a row is attached here rather
-            // than inside the row, which captures no taps of its
-            // own: only the list knows that expanding is also a
-            // cursor move, and only it can leave the already
-            // expanded row alone so a second tap reaches the title
-            // field instead of being swallowed.
+            // The tap that selects a row is attached here rather than inside
+            // the row, which captures no taps of its own: only the list knows
+            // what else is selected, and so what a tap means.
             .contentShape(Rectangle())
             .todoSelectionGesture(
-                isSelecting: multiSelection.isActive,
+                isSelecting: showsSelectionBar,
                 onPlainTap: { handleRowTap(todo) },
                 onToggle: { toggleSelection(of: todo) },
                 onExtend: { extendSelection(to: todo) }
             )
             // A row in any list can be dragged to any other list,
             // to a space or project in the sidebar, or onto the
-            // calendar. Suppressed while the row's title has the
+            // calendar. Suppressed while the row has the
             // caret, where a press belongs to the text field —
             // see `TodoDraggableModifier`. A selected row lifts
             // the whole selection with it.
-            .todoDraggable(todo, group: selected, isEnabled: focusedTodoID != todo.uuid)
+            .todoDraggable(todo, group: selected, isEnabled: editingID != todo.uuid)
             // On macOS the editor opens as a popover pointing at
             // this row; on iOS this is a no-op and the detail page
             // is pushed instead.
@@ -1010,9 +1016,12 @@ private struct DestinationTodoList: View {
                 TodoRow(
                     todo: subtask,
                     showsSpace: false,
-                    isSelected: cursor.selection == subtask.uuid,
-                    isMultiSelected: multiSelection.contains(subtask.uuid),
-                    selectionMark: marks[subtask.uuid],
+                    isSelected: selection.contains(subtask.uuid),
+                    isSoleSelection: selection.sole == subtask.uuid,
+                    isEditing: editingID == subtask.uuid,
+                    wantsCaret: awaitingCaretID == subtask.uuid,
+                    showsSelectionCircle: showsSelectionCircles,
+                    selectionMark: marks[subtask.uuid] ?? SelectionMark(),
                     onToggle: { _ in handleToggle(subtask) },
                     onSelectState: { handleSetState(subtask, to: $0) },
                     onTitleChange: { _ in },
@@ -1025,7 +1034,8 @@ private struct DestinationTodoList: View {
                     onSubmitTitle: { addSubtaskAfterSubmit(to: todo) },
                     onShowDetail: { _ in showDetail(for: subtask) },
                     onEditRecurrence: { openRecurrence(for: $0) },
-                    focusedTodoID: $focusedTodoID
+                    focusedTodoID: $focusedTodoID,
+                    focusedNotesID: $focusedNotesID
                 )
                 .modifiedBy {
                     swipeToSelect($0, todo: subtask, verticalBleed: EdgeInsets(
@@ -1036,7 +1046,7 @@ private struct DestinationTodoList: View {
                 .padding(.leading, 28)
                 .contentShape(Rectangle())
                 .todoSelectionGesture(
-                    isSelecting: multiSelection.isActive,
+                    isSelecting: showsSelectionBar,
                     onPlainTap: { handleRowTap(subtask) },
                     onToggle: { toggleSelection(of: subtask) },
                     onExtend: { extendSelection(to: subtask) }
@@ -1045,7 +1055,7 @@ private struct DestinationTodoList: View {
                 // parent — the drop destinations already detach it,
                 // so this is the gesture for promoting work out of
                 // a project as well as for scheduling it.
-                .todoDraggable(subtask, group: selected, isEnabled: focusedTodoID != subtask.uuid)
+                .todoDraggable(subtask, group: selected, isEnabled: editingID != subtask.uuid)
                 .todoDetailPopover(for: subtask, selection: $selectedTodo)
             }
         }
@@ -1072,7 +1082,7 @@ private struct DestinationTodoList: View {
         .swipeActions(edge: .leading) {
             if !isCalendarPage {
                 Button {
-                    focusedTodoID = nil
+                    dropCaret()
                     schedulingTodo = todo
                 } label: {
                     Label("When", systemImage: "calendar")
@@ -1084,17 +1094,24 @@ private struct DestinationTodoList: View {
 
     // MARK: Swipe to select
 
-    /// Each row's place in a run of picks, while iOS's Select mode is on.
-    /// Empty otherwise, and always on macOS, where picked rows are drawn on
-    /// their cards instead.
+    /// Whether rows show the circle that a tap fills or empties. iOS only: a
+    /// Mac says it with the modifier keys.
+    private var showsSelectionCircles: Bool {
+        #if os(iOS)
+        showsSelectionBar
+        #else
+        false
+        #endif
+    }
+
+    /// Each row's place in a run of selected rows. Empty with nothing selected.
     ///
-    /// Worked out per section: a header between two picked rows breaks the
+    /// Worked out per section: a header between two selected rows breaks the
     /// run, so they are drawn as two blocks rather than one spanning it.
     private func selectionMarks(in sections: [ListSection]) -> [UUID: SelectionMark] {
-        #if os(iOS)
-        guard multiSelection.isActive else { return [:] }
+        guard selection.isActive else { return [:] }
         var marks: [UUID: SelectionMark] = [:]
-        // How far a row's tint reaches sideways: nearly to the screen edge,
+        // How far a row's tint reaches sideways: nearly to the list's edge,
         // past the row's own inset.
         let side: CGFloat = rowInsets.leading - 3
         for section in sections {
@@ -1122,8 +1139,8 @@ private struct DestinationTodoList: View {
                 }
             }
             for (index, line) in lines.enumerated() {
-                let joinsAbove = index > 0 && multiSelection.contains(lines[index - 1].id)
-                let joinsBelow = index + 1 < lines.count && multiSelection.contains(lines[index + 1].id)
+                let joinsAbove = index > 0 && selection.contains(lines[index - 1].id)
+                let joinsBelow = index + 1 < lines.count && selection.contains(lines[index + 1].id)
                 var bleed = line.bleed
                 // The list leaves a little more between rows than their insets
                 // — a seam the two tints would otherwise show either side of.
@@ -1139,9 +1156,6 @@ private struct DestinationTodoList: View {
             }
         }
         return marks
-        #else
-        return [:]
-        #endif
     }
 
     /// How much further apart the list draws two rows than their insets say.
@@ -1157,7 +1171,7 @@ private struct DestinationTodoList: View {
             .todoSwipeToSelect(
                 // Off on a calendar page, where a sideways swipe moves to the
                 // next day — see `TodoListView.calendarDay`.
-                isEnabled: focusedTodoID != id && !isCalendarPage,
+                isEnabled: editingID != id && !isCalendarPage,
                 verticalBleed: verticalBleed,
                 onSelect: { swipeSelect(todo) },
                 // Straight to the store, with no confirmation even for a
@@ -1171,12 +1185,11 @@ private struct DestinationTodoList: View {
     }
 
     #if os(iOS)
-    /// A swipe let go past the select threshold: flip the row, and turn
-    /// Select mode on if it is not already.
+    /// A swipe let go past the select threshold: flip the row.
     private func swipeSelect(_ todo: Todo) {
-        focusedTodoID = nil
-        withAnimation(Theme.Animation.rowExpand) {
-            multiSelection.swipe(todo.uuid, in: visibleRowOrder)
+        dropCaret()
+        withAnimation(Theme.Animation.selection) {
+            selection.swipe(todo.uuid, in: visibleRowOrder)
         }
     }
     #endif
@@ -1309,7 +1322,7 @@ private struct DestinationTodoList: View {
                 Button {
                     // Focus belongs to the calendar now; a caret left in a
                     // row's title would keep the keyboard up over the grid.
-                    focusedTodoID = nil
+                    dropCaret()
                     calendarRoute = CalendarRoute(destination: destination)
                 } label: {
                     Label("Calendar", systemImage: "calendar")
@@ -1334,13 +1347,88 @@ private struct DestinationTodoList: View {
             assignedDate: defaultAssignedDate,
             weekSchedule: defaultWeekSchedule
         )
-        // The cursor moves with the caret. A row is only drawn expanded — and
-        // its title field only accepts the keyboard — when the cursor is on it,
-        // so focusing a row the cursor had not reached left the new to-do
-        // collapsed and swallowed everything typed into it.
-        cursor.select(created.uuid)
-        focusedTodoID = created.uuid
+        beginDraft(created.uuid)
         return created
+    }
+
+    /// Put the caret in a row just created.
+    ///
+    /// The selection moves with it: a row's title only takes the keyboard while
+    /// it is the one row selected, so focusing any other swallowed everything
+    /// typed into it.
+    private func beginDraft(_ id: UUID) {
+        selection.clear()
+        selection.select(id)
+        draftID = id
+        // Ahead of the focus change, so the bar never flashes up first.
+        editingID = id
+        // One still waiting gives way to this one, and would be left blank.
+        let overtaken = awaitingCaretID
+        awaitingCaretID = id
+        if let overtaken, overtaken != id { finishEditing(overtaken) }
+    }
+
+    /// The caret arrived in a row, or left one.
+    private func caretMoved(to id: UUID?) {
+        guard let id else {
+            // A turn later, for the reason `editingID` gives.
+            DispatchQueue.main.async {
+                guard focusedTodoID == nil, focusedNotesID == nil,
+                      awaitingCaretID == nil
+                else { return }
+                editingEnded()
+            }
+            return
+        }
+        editingID = id
+        awaitingCaretID = nil
+        // Typing in a row is also a way of choosing it. Without this, Cmd+K
+        // after clicking into a title would act on whatever was selected last.
+        if selection.sole != id { selection.select(id) }
+        if draftID != id { draftID = nil }
+    }
+
+    private func editingEnded() {
+        editingID = nil
+        // A row abandoned before it ever had the caret has no focus change to
+        // discard it on, and would be left behind blank.
+        if let abandoned = awaitingCaretID {
+            awaitingCaretID = nil
+            finishEditing(abandoned)
+        }
+        #if os(iOS)
+        if let draftID, selection.sole == draftID {
+            withAnimation(Theme.Animation.selection) { selection.clear() }
+        }
+        #endif
+        draftID = nil
+    }
+
+    /// Scroll to a new row that is too far off screen to have been built.
+    ///
+    /// Given a moment first: a row already on screen takes the caret in that
+    /// time, and the list is left where it is.
+    private func revealDraft(with proxy: ScrollViewProxy) async {
+        guard let id = awaitingCaretID else { return }
+        try? await Task.sleep(for: .milliseconds(150))
+        guard !Task.isCancelled, awaitingCaretID == id,
+              let todo = TodoQueries.todo(uuid: id, in: context)
+        else { return }
+        // A nested subtask is drawn inside its parent's row.
+        let row = visibleTodos.first { top in
+            top.uuid == id || nestedSubtasks(of: top).contains { $0.uuid == id }
+        }
+        proxy.scrollTo((row ?? todo).id, anchor: .center)
+    }
+
+    /// Take the caret out of whichever row has it.
+    ///
+    /// Ends the editing at once, rather than leaving it to the focus change:
+    /// that does not always arrive when the field goes away with the caret.
+    private func dropCaret() {
+        focusedTodoID = nil
+        focusedNotesID = nil
+        if editingID != nil { editingEnded() }
     }
 
     /// Create the next to-do after Return, once the field has committed.
@@ -1360,145 +1448,89 @@ private struct DestinationTodoList: View {
         DispatchQueue.main.async {
             store.save()
             let subtask = store.addSubtask(to: parent)
-            cursor.select(subtask.uuid)
-            focusedTodoID = subtask.uuid
+            beginDraft(subtask.uuid)
         }
     }
 
     /// Raise the recurrence panel, dropping focus so the keyboard does not sit
     /// over it.
     private func openRecurrence(for todo: Todo) {
-        focusedTodoID = nil
+        dropCaret()
         repeatingTodo = todo
     }
 
-    /// A tap on a row, in either of the two stages it can be.
+    /// A plain tap on a row.
     ///
-    /// The first tap on an unselected row selects it; a tap on the row that is
-    /// already selected opens the detail. That second stage used to be missing
-    /// — the handler returned early on the selected row — so the only way into
-    /// the detail was the chevron, and tapping a to-do appeared to do nothing.
+    /// On iOS this is the tap that starts a selection: from then on every tap
+    /// adds or removes a row — see `TodoSelectionGesture`. On a Mac it selects
+    /// this row alone, and clicking the row already selected opens its detail.
     ///
     /// A tap that lands on the title field never arrives here: the field is an
-    /// inner control and takes its own taps, so typing in an expanded row is
+    /// inner control and takes its own taps, so typing in the selected row is
     /// unaffected by this. Only taps that missed every control reach the row.
     private func handleRowTap(_ todo: Todo) {
-        // A plain click puts a multi-selection down and selects this row
-        // alone, the way any Mac list answers one. Only macOS gets here with a
-        // selection up — in iOS's mode every tap toggles instead.
-        if multiSelection.isActive {
-            withAnimation(Theme.Animation.rowExpand) {
-                multiSelection.clear()
-                selectRow(todo)
-            }
+        #if os(macOS)
+        if selection.sole == todo.uuid {
+            showDetail(for: todo)
             return
         }
-        if cursor.selection == todo.uuid {
-            showDetail(for: todo)
-        } else {
-            withAnimation(Theme.Animation.rowExpand) { selectRow(todo) }
-        }
+        #endif
+        dropCaret()
+        withAnimation(Theme.Animation.selection) { selection.select(todo.uuid) }
+        takeKeyboard()
     }
 
     /// Open the detail view, dropping focus so the keyboard does not follow.
     private func showDetail(for todo: Todo) {
-        focusedTodoID = nil
+        dropCaret()
         selectedTodo = todo
     }
 
     // MARK: Keyboard
 
-    /// A first tap on a row: select it, without putting the caret in its title.
-    ///
-    /// Selection and text focus are the same idea from the user's side — "this
-    /// is the to-do I mean" — so a tap moves the same cursor the arrow keys
-    /// drive rather than introducing a third notion of which row is current.
-    /// Any caret elsewhere is dropped, since the tap has moved on from it.
-    private func selectRow(_ todo: Todo) {
-        focusedTodoID = nil
-        cursor.select(todo.uuid)
-        // Taking the keyboard here is what lets the arrow keys continue from
-        // the row just tapped. Without it the pane has a cursor nothing is
-        // listening for, and the arrows do nothing until something else
-        // happens to focus the list.
+    /// Hand the keyboard to the list pane, which is what lets the arrow keys
+    /// continue from the row just tapped. Without it nothing is listening for
+    /// them until something else happens to focus the list.
+    private func takeKeyboard() {
         isListFocused = true
     }
 
-    /// Escape from the list pane: leave multi-select, or let go of the row.
+    /// Escape from the list pane: put the selection down.
     ///
     /// The row's own fields answer Escape first and only drop the caret, so
-    /// from a title it is one press to stop typing and a second to collapse
+    /// from a title it is one press to stop typing and a second to deselect
     /// the row. Returns whether there was anything to drop.
     private func handleEscape() -> Bool {
-        if multiSelection.isActive {
-            endMultiSelect()
-            return true
-        }
-        guard cursor.selection != nil || focusedTodoID != nil else { return false }
-        clearSelection()
+        guard selection.isActive || editingID != nil else { return false }
+        endSelection()
         return true
     }
 
-    /// Put the selection down, after a tap that landed outside every row.
-    ///
-    /// The caret goes with it: a row that is no longer selected collapses, and
-    /// leaving focus in a collapsed row's title would keep the keyboard up over
-    /// a field the user can no longer see.
-    private func clearSelection() {
-        // A multi-selection survives scrolling. It is a set the user assembled
-        // deliberately and is about to act on, and losing it on the scroll that
-        // reaches the row they were heading for would make selecting anything
-        // past one screenful impossible.
-        guard !multiSelection.isActive else { return }
-        collapseCursorRow()
-    }
+    // MARK: Selection
 
-    /// Collapse the expanded row and take the caret out of it.
-    private func collapseCursorRow() {
-        guard cursor.selection != nil || focusedTodoID != nil else { return }
-        focusedTodoID = nil
-        withAnimation(Theme.Animation.rowExpand) { cursor.select(nil) }
-    }
-
-    // MARK: Multiple selection
-
-    /// Add or remove one row — Cmd-click, or a tap in iOS's Select mode.
+    /// Add or remove one row — Cmd-click, or a tap once iOS has a selection.
     private func toggleSelection(of todo: Todo) {
-        // Text focus and multi-selection are incompatible: the caret is in one
-        // row, and this is about several.
-        focusedTodoID = nil
-        withAnimation(Theme.Animation.rowExpand) {
-            // Click one row, Cmd-click another, and both are selected — the
-            // row already selected is part of what the user is building on,
-            // as it is for Shift-click below. Without this the first row
-            // collapsed out of the selection the moment a second joined it.
-            if multiSelection.ids.isEmpty, let cursorID = cursor.selection, cursorID != todo.uuid {
-                multiSelection.apply(.replace, to: cursorID, in: visibleRowOrder)
-            }
-            multiSelection.apply(.toggle, to: todo.uuid, in: visibleRowOrder)
+        // The caret is in one row, and this is about several.
+        dropCaret()
+        withAnimation(Theme.Animation.selection) {
+            selection.apply(.toggle, to: todo.uuid, in: visibleRowOrder)
         }
-        isListFocused = true
+        takeKeyboard()
     }
 
     /// Shift-click: select from the anchor to this row.
     private func extendSelection(to todo: Todo) {
-        focusedTodoID = nil
-        withAnimation(Theme.Animation.rowExpand) {
-            // A shift-click with nothing selected yet has no anchor of its own,
-            // so the row the user was already reading becomes one. Without
-            // this, the first Shift-click after arrowing down a list selects a
-            // single row instead of the range the user was pointing at.
-            if multiSelection.ids.isEmpty, let cursorID = cursor.selection {
-                multiSelection.apply(.replace, to: cursorID, in: visibleRowOrder)
-            }
-            multiSelection.apply(.extend, to: todo.uuid, in: visibleRowOrder)
+        dropCaret()
+        withAnimation(Theme.Animation.selection) {
+            selection.apply(.extend, to: todo.uuid, in: visibleRowOrder)
         }
-        isListFocused = true
+        takeKeyboard()
     }
 
-    /// Leave multi-select: the Done button, and Escape on a Mac.
-    private func endMultiSelect() {
-        withAnimation(Theme.Animation.rowExpand) { multiSelection.clear() }
+    /// Put the selection down: the Done button, and Escape.
+    private func endSelection() {
+        dropCaret()
+        withAnimation(Theme.Animation.selection) { selection.clear() }
     }
 
     /// The selected to-dos, in the order they are drawn.
@@ -1510,13 +1542,13 @@ private struct DestinationTodoList: View {
         // The guard first, so nothing selected costs nothing: `visibleTodos` is
         // a whole query chain, and as an argument it would be evaluated before
         // the callee could decline to use it.
-        guard multiSelection.count > 0 else { return [] }
+        guard selection.count > 0 else { return [] }
         return selectedTodos(in: visibleTodos)
     }
 
     /// The same, over rows the caller has already resolved.
     private func selectedTodos(in rows: [Todo]) -> [Todo] {
-        guard multiSelection.count > 0 else { return [] }
+        guard selection.count > 0 else { return [] }
         var byID: [UUID: Todo] = [:]
         for todo in rows {
             byID[todo.uuid] = todo
@@ -1525,34 +1557,47 @@ private struct DestinationTodoList: View {
             }
         }
         return rowOrder(of: rows).compactMap { id in
-            multiSelection.contains(id) ? byID[id] : nil
+            selection.contains(id) ? byID[id] : nil
         }
     }
 
-    /// The bar along the bottom, wired to the bulk verbs.
+    /// The bar along the bottom.
+    ///
+    /// With one row selected its buttons do what the same commands in the row's
+    /// own menu do, which ask about subtasks and offer a repeat. With several
+    /// they use the bulk verbs.
     private func multiSelectBar(rows: [Todo]) -> MultiSelectBar {
         let selected = selectedTodos(in: rows)
+        let sole = selected.count == 1 ? selected.first : nil
         return MultiSelectBar(
             count: selected.count,
             allResolved: !selected.isEmpty && selected.allSatisfy { $0.state.isResolved },
             allProjects: !selected.isEmpty && selected.allSatisfy(\.isProject),
             spaces: spaces,
             onToggleAll: {
+                if let sole { return handleToggle(sole) }
                 withAnimation(Theme.Animation.listChange) { store.toggleAll(selected) }
             },
             onSetState: { state in
+                if let sole { return handleSetState(sole, to: state) }
                 withAnimation(Theme.Animation.listChange) { store.setState(selected, to: state) }
             },
             onSchedule: {
-                focusedTodoID = nil
                 // A tap on When is not the keyboard route in, so the panel opens
                 // without the typed-date field even if Cmd+S opened it earlier.
                 schedulingFromKeyboard = false
-                isSchedulingSelection = true
+                if let sole {
+                    schedulingTodo = sole
+                } else {
+                    isSchedulingSelection = true
+                }
             },
             onMove: {
-                focusedTodoID = nil
-                isMovingSelection = true
+                if let sole {
+                    movingTodo = sole
+                } else {
+                    isMovingSelection = true
+                }
             },
             onMoveToSpace: { space in
                 withAnimation(Theme.Animation.listChange) { store.move(selected, toSpace: space) }
@@ -1563,13 +1608,12 @@ private struct DestinationTodoList: View {
                     store.setIsProject(selected, promoted)
                 }
             },
-            onDelete: { requestBulkDelete() },
-            onSelectAll: {
-                withAnimation(Theme.Animation.rowExpand) {
-                    multiSelection.selectAll(in: visibleRowOrder)
-                }
+            onDelete: {
+                if let sole { return requestDelete(sole) }
+                requestBulkDelete()
             },
-            onDone: endMultiSelect
+            onSelectAll: selectAllRows,
+            onDone: endSelection
         )
     }
 
@@ -1592,10 +1636,10 @@ private struct DestinationTodoList: View {
 
     private func performBulkDelete() {
         let selected = selectedTodos
-        focusedTodoID = nil
+        dropCaret()
         withAnimation(Theme.Animation.listChange) {
             store.delete(selected)
-            multiSelection.clear()
+            selection.clear()
         }
     }
 
@@ -1615,7 +1659,7 @@ private struct DestinationTodoList: View {
     /// Every row the arrow keys can land on, parents and their nested subtasks
     /// in the order they are drawn.
     ///
-    /// Built from the same composition the list renders, so the cursor walks
+    /// Built from the same composition the list renders, so they walk
     /// exactly what is on screen — including a subtask nested under its parent,
     /// which is a row the user can see and therefore expects to reach.
     private var visibleRowOrder: [UUID] {
@@ -1633,18 +1677,18 @@ private struct DestinationTodoList: View {
         rows.flatMap { [$0.uuid] + nestedSubtasks(of: $0).map(\.uuid) }
     }
 
-    private var cursorTodo: Todo? {
-        guard let id = cursor.selection else { return nil }
+    /// The selected row, when there is exactly one.
+    private var soleTodo: Todo? {
+        guard let id = selection.sole else { return nil }
         return TodoQueries.todo(uuid: id, in: context)
     }
 
     /// The to-do a keyboard command should act on.
     ///
-    /// The cursor first, falling back to the row being edited — someone who
-    /// clicked into a title and hit Cmd+S means *that* row, even if the arrows
-    /// were never used.
+    /// The selected row first, falling back to the row being edited — someone
+    /// who clicked into a title and hit Cmd+S means *that* row.
     private var commandTarget: Todo? {
-        cursorTodo ?? focusedTodo ?? selectedTodo
+        soleTodo ?? focusedTodo ?? selectedTodo
     }
 
     /// Whether this list should be answering keyboard commands.
@@ -1657,10 +1701,7 @@ private struct DestinationTodoList: View {
         // `selectedTodo` with this list, so the list stands down while it is on
         // top rather than both acting on one keystroke.
         guard isShowingList else { return false }
-        // A multi-selection counts on its own: rows picked with Cmd+A or a
-        // shift-click leave the cursor where it was — possibly nowhere — and
-        // without this a list showing "21 selected" answered no shortcut at all.
-        return hasSelection || cursor.selection != nil || focusedTodoID != nil || selectedTodo != nil
+        return !selection.ids.isEmpty || editingID != nil || selectedTodo != nil
     }
 
     /// Whether this list is the surface the user is on.
@@ -1676,34 +1717,16 @@ private struct DestinationTodoList: View {
         isShowing && !isShowingCalendar
     }
 
-    /// Move the keyboard cursor, unless a text field wants the arrow key.
+    /// Move the selection, unless a text field wants the arrow key.
     private func moveCursor(_ direction: KeyboardCursor.Direction) -> KeyPress.Result {
-        guard focusedTodoID == nil else { return .ignored }
-
-        // The arrows move one row's selection, so they put a multi-selection
-        // down first — otherwise the row they land on expands beside the
-        // picked rows and the list shows two selections at once. They carry on
-        // from the row last clicked, as in any Mac list; the cursor itself was
-        // put down when the selection began, and moving from nothing jumps to
-        // an end of the list.
-        if multiSelection.isActive {
-            if let anchor = multiSelection.anchor { cursor.select(anchor) }
-            endMultiSelect()
-        }
-
-        var next = cursor
-        guard next.move(direction, in: visibleRowOrder) else { return .ignored }
-
-        cursor = next
-        // Selecting a row also makes it the detail target on macOS, where the
-        // popover is anchored to the selected row.
-        return .handled
+        guard focusedTodoID == nil, focusedNotesID == nil else { return .ignored }
+        return selection.move(direction, in: visibleRowOrder) ? .handled : .ignored
     }
 
-    /// Run a keyboard command against the selection, or the cursor's row.
+    /// Run a keyboard command against the selection.
     ///
-    /// Every verb that can mean "all of these" takes the bulk path whenever a
-    /// multi-selection is up: a shortcut that acted on one row while the bar
+    /// Every verb that can mean "all of these" takes the bulk path whenever
+    /// several rows are selected: a shortcut that acted on one row while the bar
     /// along the bottom reported nine selected would be acting on a row the user
     /// had stopped thinking about, and silently — nothing on screen says which
     /// of the nine it picked. The bulk paths are the same ones that bar's own
@@ -1718,23 +1741,23 @@ private struct DestinationTodoList: View {
 
         case .search:
             // Focus belongs to the field now, not to a row.
-            focusedTodoID = nil
+            dropCaret()
             isSearchFocused = true
 
         case .schedule:
-            if hasSelection {
-                focusedTodoID = nil
+            if hasSeveralSelected {
+                dropCaret()
                 schedulingFromKeyboard = true
                 isSchedulingSelection = true
                 return
             }
             guard let todo = commandTarget else { return }
-            focusedTodoID = nil
+            dropCaret()
             schedulingFromKeyboard = true
             schedulingTodo = todo
 
         case .toggleDone:
-            if hasSelection {
+            if hasSeveralSelected {
                 let selected = selectedTodos
                 withAnimation(Theme.Animation.listChange) { store.toggleAll(selected) }
                 return
@@ -1743,24 +1766,24 @@ private struct DestinationTodoList: View {
             handleToggle(todo)
 
         // Alone among these in having no bulk form: the detail view shows one
-        // to-do, so with a selection up this keeps acting on the cursor's row
-        // rather than picking one of many to open.
+        // to-do, so with several selected this
+        // does not pick one of many to open.
         case .showDetail:
             guard let todo = commandTarget else { return }
             showDetail(for: todo)
 
         case .move:
-            if hasSelection {
-                focusedTodoID = nil
+            if hasSeveralSelected {
+                dropCaret()
                 isMovingSelection = true
                 return
             }
             guard let todo = commandTarget else { return }
-            focusedTodoID = nil
+            dropCaret()
             movingTodo = todo
 
         case .duplicate:
-            if hasSelection {
+            if hasSeveralSelected {
                 duplicateSelection()
                 return
             }
@@ -1768,13 +1791,13 @@ private struct DestinationTodoList: View {
             duplicate(todo)
 
         case .delete:
-            if hasSelection {
-                focusedTodoID = nil
+            if hasSeveralSelected {
+                dropCaret()
                 requestBulkDelete()
                 return
             }
             guard let todo = commandTarget else { return }
-            focusedTodoID = nil
+            dropCaret()
             requestDelete(todo)
 
         case .selectAll:
@@ -1782,23 +1805,16 @@ private struct DestinationTodoList: View {
         }
     }
 
-    /// Whether a keyboard command should act on the selection rather than a row.
-    ///
-    /// Asks for actual rows rather than `multiSelection.isActive`, which is also
-    /// true in iOS's explicit mode with nothing picked yet. That state means
-    /// "I am about to choose", and a Cmd+S there should still reach the cursor's
-    /// row rather than opening a picker over an empty batch.
-    private var hasSelection: Bool { multiSelection.count > 0 }
+    /// Whether a keyboard command should act on a batch rather than one row.
+    private var hasSeveralSelected: Bool { selection.count > 1 }
 
     /// Copy every selected row, leaving the copies selected.
     ///
-    /// The same rule the single-row duplicate follows with the cursor, and the
-    /// one the action bar's own Duplicate uses: the copies are what the user is
-    /// about to edit.
+    /// The copies are what the user is about to edit.
     private func duplicateSelection() {
         let copies = store.duplicate(selectedTodos)
         withAnimation(Theme.Animation.listChange) {
-            multiSelection.selectAll(in: copies.map(\.uuid))
+            selection.selectAll(in: copies.map(\.uuid))
         }
     }
 
@@ -1814,21 +1830,21 @@ private struct DestinationTodoList: View {
         // The caret has to leave the row it is in: the selection is about whole
         // to-dos, and a title still taking keystrokes underneath a bar offering
         // to delete nine of them is the wrong thing to leave on screen.
-        focusedTodoID = nil
-        withAnimation(Theme.Animation.rowExpand) {
-            multiSelection.selectAll(in: order)
+        dropCaret()
+        withAnimation(Theme.Animation.selection) {
+            selection.selectAll(in: order)
         }
     }
 
-    /// Copy a to-do and move the cursor onto the copy.
+    /// Copy a to-do and select the copy.
     ///
-    /// The cursor follows the new row rather than staying on the original: the
+    /// The selection follows the new row rather than staying on the original: the
     /// copy is what the user is about to edit — that is the point of
     /// duplicating — and it lands directly below, so the selection moving one
     /// row is what they would expect to see.
     private func duplicate(_ todo: Todo) {
         let copy = store.duplicate(todo)
-        withAnimation(Theme.Animation.listChange) { cursor.select(copy.uuid) }
+        withAnimation(Theme.Animation.listChange) { selection.select(copy.uuid) }
     }
 
     /// Apply a picked move destination.
@@ -2100,18 +2116,7 @@ private struct DestinationTodoList: View {
             // untitled row on that transient reading would delete the to-do out
             // from under someone who was only reaching for its notes.
             DispatchQueue.main.async {
-                guard focusedTodoID != previous else { return }
-                guard let todo = TodoQueries.todo(uuid: previous, in: context) else { return }
-                // Notes typed into a still-untitled row are content too, so the
-                // row has earned its place even without a title.
-                let isBlank = todo.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    && todo.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-
-                if isBlank {
-                    store.delete(todo)
-                } else {
-                    store.update(todo) { _ in }
-                }
+                finishEditing(previous)
             }
         }
 
@@ -2120,6 +2125,36 @@ private struct DestinationTodoList: View {
             return
         }
         suggestionModel.refresh(for: todo.title, todo: todo, context: context)
+    }
+
+    /// The same for the notes, which are the last field left when a row is
+    /// abandoned from there.
+    private func handleNotesFocusChange(from previous: UUID?) {
+        guard let previous else { return }
+        DispatchQueue.main.async { finishEditing(previous) }
+    }
+
+    /// Save a row the caret has left, or discard it if it was never given
+    /// anything. A no-op while either of its fields still has the caret.
+    private func finishEditing(_ id: UUID) {
+        guard focusedTodoID != id, focusedNotesID != id else { return }
+        guard let todo = TodoQueries.todo(uuid: id, in: context) else { return }
+        // Notes typed into a still-untitled row are content too, so the
+        // row has earned its place even without a title.
+        let isBlank = todo.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && todo.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+        if isBlank {
+            store.delete(todo)
+        } else {
+            store.update(todo) { _ in }
+        }
+    }
+
+    /// The new row waiting for the caret, kept on screen as the focused one is.
+    private var awaitingTodo: Todo? {
+        guard let id = awaitingCaretID else { return nil }
+        return TodoQueries.todo(uuid: id, in: context)
     }
 
     /// The todo whose title has focus, for the suggestion bar.
@@ -2227,7 +2262,7 @@ private struct DestinationTodoList: View {
         // just imported are kept the same way, until the user leaves.
         return ListRowComposition.rows(
             filtered: filteredTodos,
-            focused: focusedTodo,
+            focused: focusedTodo ?? awaitingTodo,
             held: importHold.todos(for: destination, in: context),
             destination: destination,
             isSearching: isSearching
