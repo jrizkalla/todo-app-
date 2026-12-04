@@ -48,23 +48,38 @@ struct CalendarEventRow: View {
 ///
 /// As tall as its events up to `maxHeight`, and scrolling past that, so a busy
 /// day's calendar never takes more than its share of the screen from the
-/// to-dos beneath it.
+/// to-dos beneath it. Folds away entirely while `isCollapsed`.
 struct CalendarEventsPanel: View {
     let events: [CalendarEvent]
     let maxHeight: CGFloat
     var horizontalInset: CGFloat = 0
+    var isCollapsed: Bool = false
+
+    /// What the events measure laid out in full, learned from the stack
+    /// itself.
+    ///
+    /// Measured rather than left to the layout: offered a quarter of the page,
+    /// a `ScrollView` takes all of it, so one event sat alone in the middle of
+    /// a band of empty space. A `ViewThatFits` choosing between the plain stack
+    /// and the scrolling one did the same once the two were framed together.
+    @State private var contentHeight: CGFloat = 0
 
     var body: some View {
-        // The plain stack when it fits, so the panel is only as tall as its
-        // events; the scrolling one, capped, when it does not.
-        ViewThatFits(in: .vertical) {
+        ScrollView(.vertical) {
             stack
-            ScrollView(.vertical) { stack }
-                .scrollIndicators(.automatic)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    contentHeight = height
+                }
         }
-        .frame(maxHeight: max(maxHeight, 0))
+        // Scrolls only when the events outgrow the cap.
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollIndicators(.automatic)
+        .frame(height: isCollapsed ? 0 : min(contentHeight, max(maxHeight, 0)))
+        .clipped()
+        .opacity(isCollapsed ? 0 : 1)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Calendar events")
+        .accessibilityHidden(isCollapsed)
     }
 
     private var stack: some View {

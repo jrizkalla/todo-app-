@@ -319,6 +319,17 @@ private struct DestinationTodoList: View {
     /// What the user has typed into the pull-down search field, if anything.
     @State private var searchText = ""
 
+    /// Whether a calendar page's events panel is folded away, which it is
+    /// while the user scrolls on into the day's to-dos. See
+    /// `trackEventsPanelScroll`.
+    @State private var isEventsPanelCollapsed = false
+    /// Whether the rows are moving under the user's finger or its momentum,
+    /// rather than because something changed size around them.
+    @State private var isListScrolling = false
+    /// How far the rows have moved in one direction since they last changed
+    /// direction: positive into the list, negative back toward its top.
+    @State private var eventsPanelScrollTravel: CGFloat = 0
+
     /// Set while this list's calendar is pushed on top of it.
     @State private var calendarRoute: CalendarRoute?
 
@@ -833,17 +844,25 @@ private struct DestinationTodoList: View {
             // list of a day reads — but in a panel of their own that stops
             // growing at a quarter of the page and scrolls past that, so the
             // to-dos the list is for stay on screen however busy the day is.
+            //
+            // Folded away while the user scrolls on into the to-dos, and back
+            // as soon as they scroll toward the top, the way Safari's toolbar
+            // gives the page the screen while reading.
             GeometryReader { geometry in
                 VStack(spacing: 0) {
                     CalendarEventsPanel(
                         events: dayEvents,
                         maxHeight: geometry.size.height * Self.eventsPanelShare,
-                        horizontalInset: Theme.Metrics.listContentMargin + rowInsets.leading
+                        horizontalInset: Theme.Metrics.listContentMargin + rowInsets.leading,
+                        isCollapsed: isEventsPanelCollapsed
                     )
-                    Divider()
+                    if !isEventsPanelCollapsed {
+                        Divider()
+                    }
                     self.rows(sections, visibleTodos: rows)
-                        .frame(maxHeight: .infinity)
+                        .frame(maxHeight: .infinity, alignment: .top)
                 }
+                .animation(Theme.Animation.panel, value: isEventsPanelCollapsed)
             }
         } else {
             self.rows(sections, visibleTodos: rows)
@@ -855,6 +874,52 @@ private struct DestinationTodoList: View {
 
     /// Whether this list shows a calendar day's events above its rows.
     private var showsEventsPanel: Bool { !dayEvents.isEmpty && !isSearching }
+
+    /// How far the rows have to travel one way before the events panel
+    /// follows, so the jitter of a finger resting on the list does not flap
+    /// it open and shut.
+    private static let eventsPanelScrollThreshold: CGFloat = 24
+
+    /// Fold the events panel away as the user scrolls on into the to-dos, and
+    /// bring it back as they scroll toward the top.
+    ///
+    /// Only movement the user is making counts. Folding the panel makes the
+    /// list taller, and near the bottom that pulls the rows back down by
+    /// itself — which, if it counted, would bring the panel straight back and
+    /// start the cycle again.
+    private func trackEventsPanelScroll(from old: ListScrollPosition, to new: ListScrollPosition) {
+        guard showsEventsPanel else { return }
+
+        // At the top, or pulled down past it, the panel is always out.
+        if new.offset <= 0 {
+            eventsPanelScrollTravel = 0
+            if isEventsPanelCollapsed { isEventsPanelCollapsed = false }
+            return
+        }
+        guard isListScrolling else { return }
+        // Bouncing back from past the bottom reads as scrolling toward the
+        // top, but it is the list settling, not the user asking for the panel.
+        guard new.offset <= new.maxOffset, old.offset <= old.maxOffset else { return }
+        // The list itself grew or shrank — the panel folding or unfolding
+        // above it, frame by frame — so whatever the rows did, the user did
+        // not do it. Momentum can still be running when that happens.
+        guard new.visibleHeight == old.visibleHeight else {
+            eventsPanelScrollTravel = 0
+            return
+        }
+
+        let delta = new.offset - old.offset
+        guard delta != 0 else { return }
+        // A change of direction starts the count again.
+        if (delta > 0) != (eventsPanelScrollTravel > 0) { eventsPanelScrollTravel = 0 }
+        eventsPanelScrollTravel += delta
+
+        if eventsPanelScrollTravel > Self.eventsPanelScrollThreshold, !isEventsPanelCollapsed {
+            isEventsPanelCollapsed = true
+        } else if eventsPanelScrollTravel < -Self.eventsPanelScrollThreshold, isEventsPanelCollapsed {
+            isEventsPanelCollapsed = false
+        }
+    }
 
     #if os(macOS)
     private let rowInsets = EdgeInsets(top: 8, leading: 5, bottom: 8, trailing: 5)
@@ -948,6 +1013,20 @@ private struct DestinationTodoList: View {
                 // Scrolling away takes the caret out of its row. The selection
                 // stays: scrolling is how the next row to add is reached.
                 if newPhase == .decelerating { dropCaret() }
+                isListScrolling = newPhase == .interacting || newPhase == .decelerating
+            }
+            // Measured from the top of the rows, insets included, so 0 is the
+            // list resting at its top.
+            .onScrollGeometryChange(for: ListScrollPosition.self) { geometry in
+                ListScrollPosition(
+                    offset: geometry.contentOffset.y + geometry.contentInsets.top,
+                    maxOffset: geometry.contentSize.height
+                        + geometry.contentInsets.top + geometry.contentInsets.bottom
+                        - geometry.containerSize.height,
+                    visibleHeight: geometry.containerSize.height
+                )
+            } action: { old, new in
+                trackEventsPanelScroll(from: old, to: new)
             }
             .listStyle(.plain)
             // A plain list on macOS draws flush to the pane edges, which puts
@@ -2549,4 +2628,13 @@ extension View {
     }
 }
 
-
+/// Where a list's rows are scrolled to, and how much of them is on screen.
+///
+/// The second half is what tells the user's scrolling apart from the list
+/// being resized around them; see `DestinationTodoList.trackEventsPanelScroll`.
+private struct ListScrollPosition: Equatable {
+    var offset: CGFloat
+    /// The furthest the rows scroll before bouncing.
+    var maxOffset: CGFloat
+    var visibleHeight: CGFloat
+}
