@@ -2,51 +2,34 @@ import SwiftUI
 
 /// A system calendar event as a row in a day's list.
 ///
-/// Laid out the way Calendar's list of a day is: the calendar's color as a bar
-/// down the leading edge, the title and location stacked beside it, and the
-/// times at the trailing edge. Read-only, like events everywhere else in the
-/// app — there is nothing to tap.
+/// One line, the way the timeline's all-day row shows an event: the title on
+/// a tint of the calendar's color, with that color as a bar down the leading
+/// edge. A day's events sit above its to-dos, and the to-dos are what the list
+/// is for — a full row an event, with its location and times, pushed them off
+/// the screen. The times stay in the accessibility label. Read-only, like
+/// events everywhere else in the app — there is nothing to tap.
 struct CalendarEventRow: View {
     let event: CalendarEvent
 
     var body: some View {
         let color = Color(hex: event.colorHex)
 
-        HStack(alignment: .top, spacing: 10) {
-            RoundedRectangle(cornerRadius: 2, style: .continuous)
+        HStack(spacing: 7) {
+            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
                 .fill(color)
-                .frame(width: 4)
+                .frame(width: 3)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(event.title)
-                    .font(.body.weight(.semibold))
-                    .lineLimit(2)
-                if let location = event.location, !location.isEmpty {
-                    Text(location)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            VStack(alignment: .trailing, spacing: 2) {
-                if event.isAllDay {
-                    Text("all-day")
-                } else {
-                    Text(event.start.formatted(date: .omitted, time: .shortened))
-                    Text(event.end.formatted(date: .omitted, time: .shortened))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .font(.subheadline)
-            .monospacedDigit()
+            Text(event.title.isEmpty ? "Untitled" : event.title)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.vertical, 8)
-        .padding(.horizontal, 10)
+        .padding(.vertical, 3)
+        .padding(.leading, 5)
+        .padding(.trailing, 8)
         .fixedSize(horizontal: false, vertical: true)
         .background {
-            RoundedRectangle(cornerRadius: Theme.Metrics.cornerRadius, style: .continuous)
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(color.opacity(0.1))
         }
         .accessibilityElement(children: .combine)
@@ -58,6 +41,40 @@ struct CalendarEventRow: View {
             ? "all day"
             : "\(event.start.formatted(date: .omitted, time: .shortened)) to \(event.end.formatted(date: .omitted, time: .shortened))"
         return "Calendar event: \(event.title), \(when)"
+    }
+}
+
+/// A day's calendar events, as a panel of their own above the day's to-dos.
+///
+/// As tall as its events up to `maxHeight`, and scrolling past that, so a busy
+/// day's calendar never takes more than its share of the screen from the
+/// to-dos beneath it.
+struct CalendarEventsPanel: View {
+    let events: [CalendarEvent]
+    let maxHeight: CGFloat
+    var horizontalInset: CGFloat = 0
+
+    var body: some View {
+        // The plain stack when it fits, so the panel is only as tall as its
+        // events; the scrolling one, capped, when it does not.
+        ViewThatFits(in: .vertical) {
+            stack
+            ScrollView(.vertical) { stack }
+                .scrollIndicators(.automatic)
+        }
+        .frame(maxHeight: max(maxHeight, 0))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Calendar events")
+    }
+
+    private var stack: some View {
+        VStack(spacing: 4) {
+            ForEach(events) { event in
+                CalendarEventRow(event: event)
+            }
+        }
+        .padding(.horizontal, horizontalInset)
+        .padding(.vertical, 8)
     }
 }
 

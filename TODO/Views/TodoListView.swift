@@ -820,9 +820,35 @@ private struct DestinationTodoList: View {
             }
     }
 
+    @ViewBuilder
     private func listContent(_ sections: [ListSection], rows: [Todo]) -> some View {
-        self.rows(sections, visibleTodos: rows)
+        if showsEventsPanel {
+            // A calendar page's events, above its to-dos, the way Calendar's
+            // list of a day reads — but in a panel of their own that stops
+            // growing at a quarter of the page and scrolls past that, so the
+            // to-dos the list is for stay on screen however busy the day is.
+            GeometryReader { geometry in
+                VStack(spacing: 0) {
+                    CalendarEventsPanel(
+                        events: dayEvents,
+                        maxHeight: geometry.size.height * Self.eventsPanelShare,
+                        horizontalInset: Theme.Metrics.listContentMargin + rowInsets.leading
+                    )
+                    Divider()
+                    self.rows(sections, visibleTodos: rows)
+                        .frame(maxHeight: .infinity)
+                }
+            }
+        } else {
+            self.rows(sections, visibleTodos: rows)
+        }
     }
+
+    /// The most of a calendar page its events panel takes.
+    private static let eventsPanelShare: CGFloat = 0.25
+
+    /// Whether this list shows a calendar day's events above its rows.
+    private var showsEventsPanel: Bool { !dayEvents.isEmpty && !isSearching }
 
     #if os(macOS)
     private let rowInsets = EdgeInsets(top: 8, leading: 5, bottom: 8, trailing: 5)
@@ -838,7 +864,7 @@ private struct DestinationTodoList: View {
         let selected = selectedTodos(in: visibleTodos)
         if visibleTodos.isEmpty && isSearching {
             SearchEmptyState(query: searchText, scopeDescription: searchScopeDescription)
-        } else if visibleTodos.isEmpty && !showsPendingReminders && dayEvents.isEmpty {
+        } else if visibleTodos.isEmpty && !showsPendingReminders {
             // The project's own dates still belong on screen when it has no
             // to-dos yet: an empty project with a deadline is exactly the case
             // where the deadline is worth seeing.
@@ -857,19 +883,6 @@ private struct DestinationTodoList: View {
                     projectMetadataHeader
                         .listRowInsets(rowInsets)
                         .listRowSeparator(.hidden)
-                }
-
-                // A calendar page's events, above its to-dos, the way
-                // Calendar's list of a day reads. Read-only, like the events
-                // on the grid.
-                if !dayEvents.isEmpty && !isSearching {
-                    Section {
-                        ForEach(dayEvents) { event in
-                            CalendarEventRow(event: event)
-                                .listRowInsets(rowInsets)
-                                .listRowSeparator(.hidden)
-                        }
-                    }
                 }
 
                 // Waiting in the Reminders app, not yet copied here.
