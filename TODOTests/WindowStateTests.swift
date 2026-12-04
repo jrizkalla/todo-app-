@@ -28,7 +28,7 @@ struct WindowStateTests {
     @Test func everyDestinationSurvivesEncoding() throws {
         let destinations: [ListDestination] = [
             .inbox, .today, .tomorrow, .thisWeek, .nextWeek, .anytime, .logbook,
-            .space(UUID()), .project(UUID()),
+            .recentlyAdded, .space(UUID()), .project(UUID()),
         ]
 
         for destination in destinations {
@@ -38,6 +38,19 @@ struct WindowStateTests {
             )
             #expect(decoded.list == destination)
         }
+    }
+
+    /// A window saved on the old Recent tab reopens on the Lists tab's
+    /// Recently Added row, now that the tab is gone.
+    @Test func oldRecentTabRestoresOntoRecentlyAddedRow() throws {
+        let id = UUID()
+        let json = #"{"id":"\#(id.uuidString)","tab":"recent","list":{"today":{}}}"#
+
+        let decoded = try JSONDecoder().decode(WindowState.self, from: Data(json.utf8))
+
+        #expect(decoded.id == id)
+        #expect(decoded.tab == .lists)
+        #expect(decoded.list == .recentlyAdded)
     }
 
     // MARK: Identity

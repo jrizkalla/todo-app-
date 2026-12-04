@@ -11,7 +11,7 @@ enum ListDestination: Hashable, Codable {
     case nextWeek
     case anytime
     case logbook
-    /// To-dos created today, newest first. The Recent tab's list.
+    /// To-dos created today, newest first. A sidebar row in the Lists tab.
     case recentlyAdded
     /// One calendar day's work, for the Calendar tab's list of a day.
     ///

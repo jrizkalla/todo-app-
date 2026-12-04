@@ -3,7 +3,7 @@ import SwiftData
 
 /// The app's top-level tabs.
 enum AppTab: String, CaseIterable, Identifiable, Hashable, Codable {
-    case inbox, today, lists, calendar, recent
+    case inbox, today, lists, calendar
 
     var id: String { rawValue }
 
@@ -13,7 +13,6 @@ enum AppTab: String, CaseIterable, Identifiable, Hashable, Codable {
         case .today: "Today"
         case .lists: "Lists"
         case .calendar: "Calendar"
-        case .recent: "Recent"
         }
     }
 
@@ -23,14 +22,13 @@ enum AppTab: String, CaseIterable, Identifiable, Hashable, Codable {
         case .today: "sparkles"
         case .lists: "list.bullet"
         case .calendar: "calendar"
-        case .recent: "clock"
         }
     }
 }
 
-/// The app shell: five tabs, each with its own navigation stack.
+/// The app shell: four tabs, each with its own navigation stack.
 ///
-/// Inbox, Today and Recent are single screens; Lists keeps the sidebar-and-detail
+/// Inbox and Today are single screens; Lists keeps the sidebar-and-detail
 /// arrangement the app has always had, and Calendar owns the day/week grid. The
 /// create button lives here rather than inside any one screen, so it is on
 /// every tab and creates into whichever one is open.
@@ -310,22 +308,6 @@ struct RootView: View {
 
             Tab(AppTab.calendar.title, systemImage: AppTab.calendar.symbol, value: AppTab.calendar) {
                 calendarTab
-            }
-
-            // What was added today, wherever it went. A tab rather than a
-            // sidebar row, for the reason the Inbox is only ever one of the
-            // two: one screen wants one way in.
-            Tab(AppTab.recent.title, systemImage: AppTab.recent.symbol, value: AppTab.recent) {
-                NavigationStack {
-                    TodoListView(
-                        destination: .recentlyAdded,
-                        selectedTodo: $selectedTodo,
-                        createRequest: createCount(for: .recent),
-                        windowID: windowState.id,
-                        isShowing: windowState.tab == .recent
-                    )
-                    .todoDetailDestination(selection: $selectedTodo)
-                }
             }
         }
         // One create button for the whole app, floating above the tab bar.
@@ -633,7 +615,7 @@ extension View {
 
 #if DEBUG
 #Preview("Root") {
-    // The whole shell: five tabs, with Today's summary showing first.
+    // The whole shell: four tabs, with Today's summary showing first.
     RootView(windowState: .constant(WindowState()))
         .previewEnvironment()
 }

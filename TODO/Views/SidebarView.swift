@@ -422,7 +422,8 @@ struct SidebarView: View {
     /// a window of its own like any other list. See `RootView.showsInboxTab`.
     private var fixedDestinations: [ListDestination] {
         let dated: [ListDestination] = [
-            .today, .tomorrow, .thisWeek, .nextWeek, .anytime, .logbook,
+            .today, .tomorrow, .thisWeek, .nextWeek, .anytime, .recentlyAdded,
+            .logbook,
         ]
         let placement = InboxPlacement.forLayout(
             supportsMultipleWindows: supportsMultipleWindows
@@ -487,6 +488,7 @@ struct SidebarView: View {
         case .thisWeek: .green
         case .nextWeek: .mint
         case .anytime: .teal
+        case .recentlyAdded: .indigo
         case .logbook: .secondary
         default: .accentColor
         }

@@ -41,6 +41,30 @@ struct WindowState: Codable, Hashable, Identifiable {
     static func showing(_ destination: ListDestination) -> WindowState {
         WindowState(tab: .lists, list: destination)
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, tab, list
+    }
+
+    /// Decodes a saved window, including one saved by an older build.
+    ///
+    /// Recently Added used to be a tab of its own; it is now a row in the
+    /// Lists sidebar. A window restored onto that tab opens the row instead,
+    /// and any other tab this build no longer has falls back to Lists rather
+    /// than failing to restore at all.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        list = try container.decodeIfPresent(ListDestination.self, forKey: .list)
+
+        let rawTab = try container.decode(String.self, forKey: .tab)
+        if let tab = AppTab(rawValue: rawTab) {
+            self.tab = tab
+        } else {
+            self.tab = .lists
+            if rawTab == "recent" { list = .recentlyAdded }
+        }
+    }
 }
 
 /// Where the Inbox lives in the shell.
