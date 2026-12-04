@@ -12,6 +12,9 @@ import UIKit
 struct SpaceEditorView: View {
     /// The space being edited, or nil when creating a new one.
     var space: Space?
+    /// Called with the space once a new one is saved, so whoever asked for it
+    /// can show it. Not called when editing.
+    var onCreate: ((Space) -> Void)? = nil
 
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
@@ -21,6 +24,7 @@ struct SpaceEditorView: View {
     @State private var colorHex: String = "#0A84FF"
     @State private var isShowingSymbolPicker = false
     @State private var didLoad = false
+    @FocusState private var isNameFocused: Bool
 
     private var store: TodoStore { TodoStore(context: context) }
 
@@ -42,6 +46,8 @@ struct SpaceEditorView: View {
 
             Section("Name") {
                 TextField("Name", text: $name)
+                    .focused($isNameFocused)
+                    .onSubmit(commit)
                     #if os(iOS)
                     .textInputAutocapitalization(.words)
                     #endif
@@ -121,6 +127,13 @@ struct SpaceEditorView: View {
         // source of truth while the sheet is open; assigning in `init` would be
         // overwritten on every re-render.
         .onAppear(perform: loadIfNeeded)
+        // A new space has nothing to it until it is named, so the keyboard is
+        // up and waiting for that from the start.
+        .task {
+            guard isCreating else { return }
+            try? await Task.sleep(for: .milliseconds(150))
+            isNameFocused = true
+        }
     }
 
     // MARK: Header
@@ -211,7 +224,8 @@ struct SpaceEditorView: View {
             space.colorHex = colorHex
             store.save()
         } else {
-            store.createSpace(name: trimmedName, symbolName: symbolName, colorHex: colorHex)
+            let created = store.createSpace(name: trimmedName, symbolName: symbolName, colorHex: colorHex)
+            onCreate?(created)
         }
         dismiss()
     }

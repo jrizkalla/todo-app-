@@ -26,7 +26,7 @@ struct TodoListView: View {
 
     @Binding var selectedTodo: Todo?
     var createRequest: Binding<Int>?
-    var capturedTodo: Binding<UUID?>?
+    var capturedTodo: Binding<CapturedTodo?>?
 
     /// The window this list belongs to, so a menu command aimed at another
     /// window is not answered here as well.
@@ -218,11 +218,14 @@ private struct DestinationTodoList: View {
     /// button lives in `RootView` and has no way to know when this finished.
     var createRequest: Binding<Int>?
 
-    /// A to-do just captured with Cmd+N, to be selected with its title focused.
+    /// A to-do the app just created somewhere else — Cmd+N, the create
+    /// button's hold picker, a tap on a screen that is not a list — to be
+    /// selected here with its title focused.
     ///
-    /// Only the Inbox is given this, since that is where Cmd+N puts things —
-    /// see `RootView.captureIntoInbox`. Cleared once claimed.
-    var capturedTodo: Binding<UUID?>?
+    /// Every list is handed the same one; only the list it was created for,
+    /// and only while that list is on screen, claims it. See
+    /// `RootView.reveal(_:in:)`. Cleared once claimed.
+    var capturedTodo: Binding<CapturedTodo?>?
 
     /// Builds the row query from the destination and the resolved preference.
     ///
@@ -238,7 +241,7 @@ private struct DestinationTodoList: View {
         importHold: Binding<InboxImportHold> = .constant(InboxImportHold()),
         selectedTodo: Binding<Todo?>,
         createRequest: Binding<Int>? = nil,
-        capturedTodo: Binding<UUID?>? = nil,
+        capturedTodo: Binding<CapturedTodo?>? = nil,
         windowID: UUID? = nil,
         isShowing: Bool = true,
         calendarDay: Date? = nil
@@ -432,11 +435,14 @@ private struct DestinationTodoList: View {
             // put the caret in it. Unlike `createRequest` there is nothing to
             // create here — the shortcut works from tabs that have no list at all,
             // so `RootView` does the creating and hands the row over.
-            .onChange(of: capturedTodo?.wrappedValue) { _, captured in
-                guard let captured, !isShowingCalendar else { return }
-                beginDraft(captured)
-                capturedTodo?.wrappedValue = nil
+            .onChange(of: capturedTodo?.wrappedValue) { _, _ in claimCapturedTodo() }
+            // The capture usually arrives together with the navigation that
+            // shows this list, so the list may only now be coming on screen,
+            // or only now be built at all.
+            .onChange(of: isShowing) { _, showing in
+                if showing { claimCapturedTodo() }
             }
+            .onAppear { claimCapturedTodo() }
             // A calendar page leaves the title to the calendar, which names
             // the day above it. Applied or not for the life of the view, never
             // switched, so the list's identity does not depend on it.
@@ -1354,14 +1360,26 @@ private struct DestinationTodoList: View {
     /// that project — rather than everything landing in the Inbox.
     @discardableResult
     private func createTodoInCurrentList() -> Todo {
-        let created = store.createTodo(
-            space: defaultSpace,
-            parent: defaultParent,
-            assignedDate: defaultAssignedDate,
-            weekSchedule: defaultWeekSchedule
-        )
+        let created = store.createTodo(in: destination, calendar: settings.calendar)
         beginDraft(created.uuid)
         return created
+    }
+
+    /// Take a to-do created elsewhere for this list, and put the caret in it.
+    ///
+    /// Only while the list is on screen: focusing a field in a tab nobody can
+    /// see does nothing, and the capture would be spent on it. Whatever stands
+    /// between the user and the row goes — a search that might not match a
+    /// blank title, and the list's pushed calendar.
+    private func claimCapturedTodo() {
+        guard let captured = capturedTodo?.wrappedValue,
+              captured.destination == destination,
+              isShowing, !isCalendarPage
+        else { return }
+        capturedTodo?.wrappedValue = nil
+        searchText = ""
+        calendarRoute = nil
+        beginDraft(captured.id)
     }
 
     /// Put the caret in a row just created.
@@ -2384,61 +2402,6 @@ private struct DestinationTodoList: View {
         return switch destination {
         case .today, .tomorrow, .day, .thisWeek, .nextWeek, .anytime, .logbook, .recentlyAdded: true
         default: false
-        }
-    }
-
-    /// A todo created inside a space or project belongs there.
-    private var defaultSpace: Space? {
-        if case .space(let id) = destination {
-            return spaces.first { $0.uuid == id }
-        }
-        if case .project(let id) = destination {
-            return TodoQueries.todo(uuid: id, in: context)?.space
-        }
-        return nil
-    }
-
-    private var defaultParent: Todo? {
-        if case .project(let id) = destination {
-            return TodoQueries.todo(uuid: id, in: context)
-        }
-        return nil
-    }
-
-    /// Creating from Today schedules for today, which is what the list implies.
-    private var defaultAssignedDate: Date? {
-        switch destination {
-        // The list is date-driven, so something created there should land in it
-        // rather than dropping into the Inbox.
-        case .today:
-            Calendar.current.startOfDay(for: Date())
-        // Same rule one day on: something added to Tomorrow has to land there
-        // rather than in Today, or the row vanishes the moment it is created.
-        case .tomorrow:
-            Calendar.current.startOfDay(for: Date()).addingTimeInterval(24 * 3600)
-        // And on whichever day a calendar page is showing.
-        case .day(let day):
-            Calendar.current.startOfDay(for: day)
-        // Anytime means scheduled-but-undated, which the bucket rules give a
-        // to-do once it has a home; a date would move it into Today. The week
-        // lists take `defaultWeekSchedule` instead — see below.
-        default:
-            nil
-        }
-    }
-
-    /// The week lists place what is created in them into that week itself.
-    ///
-    /// The same rule `defaultAssignedDate` follows, expressed in the field the
-    /// list actually filters on. This Week used to date new rows to *today*,
-    /// which was the only way to land them in the list before the week fields
-    /// existed — and it put them in Today as well, committing the user to a day
-    /// they had not picked. Now the list can say what it means.
-    private var defaultWeekSchedule: WeekSchedule? {
-        switch destination {
-        case .thisWeek: .thisWeek
-        case .nextWeek: .nextWeek
-        default: nil
         }
     }
 

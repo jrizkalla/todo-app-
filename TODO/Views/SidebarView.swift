@@ -1,6 +1,17 @@
 import SwiftUI
 import SwiftData
 
+/// A space or project the create button's menu has asked the sidebar for.
+///
+/// A fresh value per request, so asking for two projects in a row is two
+/// changes rather than one value set twice.
+struct SidebarCreation: Equatable {
+    enum Kind { case space, project }
+
+    let kind: Kind
+    let id = UUID()
+}
+
 /// The left menu: fixed lists on top, then projects grouped by space.
 ///
 /// Ordering is user-controlled — spaces and the projects inside them can be
@@ -10,12 +21,20 @@ struct SidebarView: View {
     /// Opening a search result means opening its detail page, which is the
     /// detail column's business — hence the binding up to `RootView`.
     @Binding var selectedTodo: Todo?
+    /// Set by the create button's menu; answered and cleared here, since the
+    /// sidebar is where the new space or project appears.
+    var creation: Binding<SidebarCreation?> = .constant(nil)
 
     @Environment(\.modelContext) private var context
     /// Opens a second window onto a space or project. Every window carries its
     /// own `WindowState`, so the new one is independent of this one — and a
     /// to-do can be dragged between the two.
     @Environment(\.openWindow) private var openWindow
+    #if os(iOS)
+    /// On a phone the floating create button sits over this bar and its menu
+    /// makes spaces too, so the bar is dropped there.
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
     /// The spaces to draw, filtered and ordered by SQLite.
     ///
     /// The Focus rule and the sort are both predicates now, and the query
@@ -50,6 +69,14 @@ struct SidebarView: View {
     /// is a pushed page, and one stack can only show one of them anyway.
     @State private var editingProject: Todo?
 
+    /// A project the create button just made, while its editor is still open.
+    /// Discarded if the editor closes with it still blank — see
+    /// `discardDraftProjectIfBlank`.
+    @State private var draftProjectID: UUID?
+
+    /// Where to scroll once the list has the row: a space or project just made.
+    @State private var revealedRow: PersistentIdentifier?
+
     /// False on a phone, where the system refuses a second scene — the command
     /// is withdrawn rather than offered and then ignored.
     @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
@@ -62,12 +89,35 @@ struct SidebarView: View {
         // presented tears down the `selection` binding with it, which leaves
         // the destination rows visible but unresponsive once the field is
         // dismissed.
-        List(selection: $selection) {
-            if isSearching {
-                searchResultRows
-            } else {
-                navigationRows
+        ScrollViewReader { proxy in
+            List(selection: $selection) {
+                if isSearching {
+                    searchResultRows
+                } else {
+                    navigationRows
+                }
             }
+            .onChange(of: revealedRow) { _, row in
+                guard let row else { return }
+                revealedRow = nil
+                // A beat for the query to hand the list its new row, which
+                // cannot be scrolled to before it is there.
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(120))
+                    withAnimation(Theme.Animation.panel) { proxy.scrollTo(row, anchor: .center) }
+                }
+            }
+        }
+        .onChange(of: creation.wrappedValue) { _, request in
+            guard let request else { return }
+            creation.wrappedValue = nil
+            answer(request)
+        }
+        .onChange(of: selectedTodo) { previous, _ in
+            discardDraftProjectIfBlank(closing: previous)
+        }
+        .onChange(of: editingProject) { previous, _ in
+            discardDraftProjectIfBlank(closing: previous)
         }
         .overlay {
             if isSearching && searchResults.isEmpty {
@@ -98,26 +148,28 @@ struct SidebarView: View {
         // which the list pane takes.
         .columnScopedSearchable(text: $searchText, prompt: "Search All Lists")
         .safeAreaInset(edge: .bottom) {
-            HStack {
-                Button {
-                    isCreatingSpace = true
-                } label: {
-                    HStack {
-                        Spacer()
-                        Label("New Space", systemImage: "plus.circle")
-                            .font(.callout)
-                        Spacer()
+            if showsNewSpaceBar {
+                HStack {
+                    Button {
+                        isCreatingSpace = true
+                    } label: {
+                        HStack {
+                            Spacer()
+                            Label("New Space", systemImage: "plus.circle")
+                                .font(.callout)
+                            Spacer()
+                        }
+                        .frame(height: 30)
                     }
-                    .frame(height: 30)
-                }
-                .buttonStyle(.glass)
-                .foregroundStyle(.secondary)
+                    .buttonStyle(.glass)
+                    .foregroundStyle(.secondary)
 
-                Spacer()
+                    Spacer()
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 10)
+//                .background(.bar)
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 10)
-//            .background(.bar)
         }
         #if !os(macOS)
         .sheet(isPresented: $isShowingSettings) {
@@ -138,9 +190,61 @@ struct SidebarView: View {
         }
         .sheet(isPresented: $isCreatingSpace) {
             NavigationStack {
-                SpaceEditorView(space: nil)
+                SpaceEditorView(space: nil) { created in
+                    revealedRow = created.persistentModelID
+                }
             }
         }
+    }
+
+    // MARK: Creating
+
+    private var showsNewSpaceBar: Bool {
+        #if os(iOS)
+        horizontalSizeClass != .compact
+        #else
+        true
+        #endif
+    }
+
+    private func answer(_ request: SidebarCreation) {
+        searchText = ""
+        switch request.kind {
+        case .space:
+            isCreatingSpace = true
+        case .project:
+            createProject()
+        }
+    }
+
+    /// Make a project with no space, and open its editor with the caret in
+    /// the title.
+    ///
+    /// Loose rather than in a space: from the sidebar there is no space the
+    /// user has pointed at, and the editor is where one is picked. It shows at
+    /// the top of the sidebar under Projects, scrolled to, behind the editor.
+    private func createProject() {
+        let project = store.createTodo(isProject: true)
+        draftProjectID = project.uuid
+        revealedRow = project.persistentModelID
+        #if os(macOS)
+        editingProject = project
+        #else
+        selectedTodo = project
+        #endif
+    }
+
+    /// A project made from the menu and closed before it was given a title or
+    /// any work is a slip of the thumb, not a project; leaving it behind would
+    /// put an "Untitled Project" in the sidebar for the user to clear up.
+    private func discardDraftProjectIfBlank(closing closed: Todo?) {
+        guard let closed, let draftProjectID, closed.uuid == draftProjectID else { return }
+        self.draftProjectID = nil
+        guard closed.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              closed.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              closed.subtaskList.isEmpty
+        else { return }
+        withAnimation(Theme.Animation.listChange) { store.delete(closed) }
     }
 
     /// Whether the sidebar is showing results instead of its lists.

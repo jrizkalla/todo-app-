@@ -175,31 +175,16 @@ struct CalendarTabView: View {
 
     /// Pass the create button on to whatever is showing.
     ///
-    /// On a day, that is the grid — which blocks out the next quarter hour —
-    /// or the day's list, which adds a row. The month and year have nothing of
-    /// their own to create into, so a to-do is made on the day the calendar is
-    /// on and opened for editing, the way Calendar's + opens a new event.
+    /// Only ever a day: that is the grid — which blocks out the next quarter
+    /// hour — or the day's list, which adds a row. The month and year are not
+    /// lists, so `RootView` sends the button to the Inbox there instead and
+    /// never bumps this tab's count; see `RootView.handleCreateTap`.
     private func routeCreate() {
-        switch navigator.level {
-        case .day:
-            switch navigator.dayMode {
-            case .calendar: calendarCreateRequest += 1
-            case .list: listCreateRequests[navigator.selectedDay, default: 0] += 1
-            }
-        case .month, .year:
-            let todo = TodoStore(context: context).createTodo(assignedDate: creationDay)
-            selectedTodo = todo
+        guard navigator.level == .day else { return }
+        switch navigator.dayMode {
+        case .calendar: calendarCreateRequest += 1
+        case .list: listCreateRequests[navigator.selectedDay, default: 0] += 1
         }
-    }
-
-    /// The day a to-do made from the month or year lands on: the selected day
-    /// when the month on screen holds it, and that month's first otherwise.
-    private var creationDay: Date {
-        if navigator.level == .month,
-           !calendar.isDate(navigator.selectedDay, equalTo: navigator.focusedMonth, toGranularity: .month) {
-            return navigator.focusedMonth
-        }
-        return navigator.selectedDay
     }
 }
 

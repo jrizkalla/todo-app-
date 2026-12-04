@@ -49,6 +49,69 @@ struct TodoStore {
         return todo
     }
 
+    /// Create a blank to-do that belongs in `destination`, filed so the list
+    /// shows it.
+    ///
+    /// One rule for every surface that creates "into a list": the list's own
+    /// create button, and the create button's hold picker, which files into
+    /// Inbox, Today or This Week from anywhere. Kept here so the two cannot
+    /// disagree about what, say, This Week means.
+    ///
+    /// - A space or project homes the to-do there; a project also parents it.
+    /// - Today, Tomorrow and a calendar day date it to that day.
+    /// - The week lists plan it for that week rather than dating it — a date
+    ///   would put it in Today as well, committing the user to a day they had
+    ///   not picked.
+    /// - Everything else is left undated and homeless, which is the Inbox.
+    @discardableResult
+    func createTodo(
+        in destination: ListDestination,
+        calendar: Calendar = .current,
+        now: Date = Date()
+    ) -> Todo {
+        var space: Space?
+        var parent: Todo?
+        var assignedDate: Date?
+        var weekSchedule: WeekSchedule?
+
+        let today = calendar.startOfDay(for: now)
+        switch destination {
+        case .space(let id):
+            space = TodoQueries.space(uuid: id, in: context)
+        case .project(let id):
+            parent = TodoQueries.todo(uuid: id, in: context)
+            space = parent?.space
+        case .today:
+            assignedDate = today
+        case .tomorrow:
+            assignedDate = calendar.date(byAdding: .day, value: 1, to: today)
+        case .day(let day):
+            assignedDate = calendar.startOfDay(for: day)
+        case .thisWeek:
+            weekSchedule = .thisWeek
+        case .nextWeek:
+            weekSchedule = .nextWeek
+        case .inbox, .anytime, .logbook, .recentlyAdded:
+            break
+        }
+
+        let todo = createTodo(
+            space: space,
+            parent: parent,
+            assignedDate: assignedDate,
+            weekSchedule: weekSchedule
+        )
+        // Anytime is a bucket rather than a date rule, and a blank to-do with
+        // no home files itself into the Inbox — so one made in Anytime left
+        // the list the moment the user stopped typing in it. Filed by hand,
+        // the way dropping onto Anytime keeps a to-do there.
+        if destination == .anytime {
+            todo.bucket = .anytime
+            save()
+        }
+        return todo
+    }
+
     @discardableResult
     func createSpace(
         name: String,

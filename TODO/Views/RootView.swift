@@ -26,6 +26,19 @@ enum AppTab: String, CaseIterable, Identifiable, Hashable, Codable {
     }
 }
 
+/// A to-do created on behalf of a list, for that list to show with the caret
+/// in its title. See `RootView.capturedTodo`.
+struct CapturedTodo: Equatable {
+    let id: UUID
+    let destination: ListDestination
+}
+
+/// Whether the Lists sidebar has been covered since it last appeared. See
+/// `RootView.sidebarCover` for why this is a class and not view state.
+final class SidebarCoverage {
+    var wasCovered = false
+}
+
 /// The app shell: four tabs, each with its own navigation stack.
 ///
 /// Inbox and Today are single screens; Lists keeps the sidebar-and-detail
@@ -98,14 +111,40 @@ struct RootView: View {
         )
     }
 
-    /// A to-do just captured with Cmd+N, waiting for the Inbox list to put the
-    /// caret in its title.
+    /// A to-do created here rather than by a list — Cmd+N, the Control Center
+    /// button, the create button on a screen that is not a list, or its hold
+    /// picker — waiting for the list it belongs to to put the caret in its
+    /// title.
     ///
     /// Passed down rather than acted on here because `RootView` draws no rows:
     /// only the list has the row — and therefore the text field — that focus
     /// has to land in. Cleared by whoever claims it, so a second Cmd+N is not
     /// answered by the surface that handled the first.
-    @State private var capturedTodo: UUID?
+    @State private var capturedTodo: CapturedTodo?
+
+    /// Whether the create button has its hold picker or its menu open.
+    @State private var createExpansion: CreateControlExpansion = .none
+
+    /// A space or project the create button's menu asked the sidebar to make.
+    @State private var sidebarCreation: SidebarCreation?
+
+    /// Whether the Lists sidebar has been covered since it last appeared —
+    /// see where it is set, on the sidebar.
+    ///
+    /// Kept in a box SwiftUI does not watch, rather than as a `@State` Bool:
+    /// the sidebar also appears and disappears on every switch to and from
+    /// the Lists tab, and writing this view's state in the middle of that
+    /// switch redraws the tab view under the tab bar's own animation — which
+    /// slid the selection back to the tab just left before settling on Lists.
+    /// Nothing on screen reads the flag, so nothing needs redrawing when it
+    /// changes.
+    @State private var sidebarCover = SidebarCoverage()
+
+    /// Compact is where the Lists tab's sidebar is a screen of its own rather
+    /// than a column beside the list — see `showsListsMenu`.
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
 
     /// "Open this to-do" from Siri, Shortcuts, or a Spotlight result — see
     /// `OpenTodoIntent`. Observed so a request arriving while the app is
@@ -211,16 +250,23 @@ struct RootView: View {
     /// Answer Cmd+N on Today: put a new to-do in the Inbox and show it, ready
     /// to type.
     ///
-    /// Only for Today, the one tab with no list to create into — it is a
-    /// read-only glance, which is why the + button is absent there too. The
-    /// Inbox is the right destination precisely because Today has no opinion of
-    /// its own to express: a to-do captured from a screen that is not a list
-    /// has not been filed anywhere yet. Showing the Inbox afterwards is not
+    /// Only for Today, the one tab with no list to create into — the create
+    /// button does the same there; see `handleCreateTap`. The Inbox is the
+    /// right destination precisely because Today has no opinion of its own to
+    /// express: a to-do captured from a screen that is not a list has not been
+    /// filed anywhere yet. Showing the Inbox afterwards is not
     /// incidental: a row created onto a screen the user cannot see is a to-do
     /// they have no way to name.
     private func captureIntoInbox() {
-        let created = TodoStore(context: context).createTodo()
-        showInbox(focusing: created.uuid)
+        createAndReveal(in: .inbox)
+    }
+
+    /// Create a blank to-do in `destination`, then show it there with the
+    /// caret in its title.
+    private func createAndReveal(in destination: ListDestination) {
+        let created = TodoStore(context: context)
+            .createTodo(in: destination, calendar: settings.calendar)
+        reveal(created.uuid, in: destination)
     }
 
     /// Adopt a row the Control Center button created while the app was closed
@@ -237,25 +283,112 @@ struct RootView: View {
     /// has since filled in.
     private func claimPendingCapture() {
         guard let id = PendingCapture.take() else { return }
-        showInbox(focusing: id)
+        reveal(id, in: .inbox)
     }
 
-    /// Show the Inbox in this window, with `id` ready to be named.
+    /// Show `destination` in this window, with `id` ready to be named.
     ///
-    /// Wherever the Inbox is reachable in this window. On a phone that is a
-    /// tab; everywhere else it is a row in the sidebar, which means showing the
-    /// Lists tab and selecting it. Landing on the list either way is not
-    /// incidental — a row created onto a screen the user cannot see is a to-do
-    /// they have no way to name.
-    private func showInbox(focusing id: UUID) {
-        if showsInboxTab {
-            windowState.tab = .inbox
-        } else {
-            windowState.list = .inbox
-            windowState.tab = .lists
+    /// Wherever the list is reachable in this window — the Inbox is a tab on a
+    /// phone and a sidebar row everywhere else; see `show(_:)`. Landing on the
+    /// list is not incidental: a row created onto a screen the user cannot see
+    /// is a to-do they have no way to name.
+    ///
+    /// A detail page open over the list is closed, since the row it would
+    /// cover is the point.
+    private func reveal(_ id: UUID, in destination: ListDestination) {
+        selectedTodo = nil
+        createExpansion = .none
+        show(destination)
+        capturedTodo = CapturedTodo(id: id, destination: destination)
+    }
+
+    // MARK: The create button
+
+    /// Answer a tap on the create button for whatever screen is open.
+    ///
+    /// A list creates into itself — it knows its own filing rules, and has the
+    /// row to put the caret in. Anything that is not a list has no opinion of
+    /// its own about where a to-do belongs, so the to-do goes to the Inbox and
+    /// the Inbox is shown: Today's summary, the calendar's month and year, and
+    /// a to-do's detail page, which is one to-do rather than a list of them.
+    private func handleCreateTap() {
+        // Read now rather than when the button was last drawn: what is on
+        // screen can change without this view being drawn again — see
+        // `sidebarCover`.
+        if showsListsMenu {
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.8)) { createExpansion = .menu }
+            return
         }
 
-        capturedTodo = id
+        // A to-do's page, pushed over the Inbox or a list.
+        if selectedTodo != nil, windowState.tab == .inbox || windowState.tab == .lists {
+            createAndReveal(in: .inbox)
+            return
+        }
+
+        switch windowState.tab {
+        case .today:
+            createAndReveal(in: .inbox)
+        case .inbox, .lists:
+            createRequests[windowState.tab, default: 0] += 1
+        case .calendar:
+            #if os(iOS)
+            // A day is a list of that day's work, as a grid or as rows; the
+            // month and year are not.
+            guard calendarNavigator.level == .day else {
+                createAndReveal(in: .inbox)
+                return
+            }
+            #endif
+            createRequests[.calendar, default: 0] += 1
+        }
+    }
+
+    /// Whether the Lists tab's sidebar is the screen in front, where the
+    /// create button offers a space or a project rather than a to-do.
+    ///
+    /// Only where the sidebar is a screen of its own: in compact width, with
+    /// no list chosen, and no project's page pushed over it. Beside a list,
+    /// the list is what the button is for.
+    private var showsListsMenu: Bool {
+        #if os(iOS)
+        windowState.tab == .lists
+            && windowState.list == nil
+            && selectedTodo == nil
+            && horizontalSizeClass == .compact
+        #else
+        false
+        #endif
+    }
+
+    private var listsMenuItems: [CreateMenuItem] {
+        [
+            CreateMenuItem(title: "New Project", systemImage: "list.bullet") {
+                createExpansion = .none
+                sidebarCreation = SidebarCreation(kind: .project)
+            },
+            CreateMenuItem(title: "New Space", systemImage: "square.stack") {
+                createExpansion = .none
+                sidebarCreation = SidebarCreation(kind: .space)
+            },
+        ]
+    }
+
+    /// Dims the app behind the open picker or menu. Tapping it closes the
+    /// menu; the picker closes when the finger lifts, so it lets touches by.
+    @ViewBuilder
+    private var createScrim: some View {
+        if createExpansion != .none {
+            Color.black.opacity(createExpansion == .picker ? 0.18 : 0.08)
+                .ignoresSafeArea()
+                .contentShape(.rect)
+                .onTapGesture {
+                    withAnimation(Theme.Animation.panel) { createExpansion = .none }
+                }
+                .allowsHitTesting(createExpansion == .menu)
+                .transition(.opacity)
+                .accessibilityHidden(true)
+        }
     }
 
     /// Move a window off the Inbox tab when this layout has none.
@@ -310,25 +443,6 @@ struct RootView: View {
                 calendarTab
             }
         }
-        // One create button for the whole app, floating above the tab bar.
-        //
-        // The Today tab is the exception: it is a read-only glance whose two
-        // cards lead somewhere else, so there is nothing there for "new" to
-        // mean. Every other tab handles the request itself.
-        .overlay(alignment: .bottomTrailing) {
-            // Also withdrawn while a list is in multi-select: the button sits
-            // in the corner the action bar occupies, and "new to-do" is not an
-            // action on a selection. See `MultiSelectPresence`.
-            if windowState.tab != .today && !multiSelect.isActive {
-                CreateButton {
-                    createRequests[windowState.tab, default: 0] += 1
-                }
-                .padding(.bottom, Theme.Metrics.createButtonTabBarClearance)
-                // Scales out of the corner it sits in rather than blinking, so
-                // arriving on Today reads as the button leaving.
-                .transition(.scale(scale: 0.5, anchor: .bottomTrailing).combined(with: .opacity))
-            }
-        }
         #if os(iOS)
         // Calendar's Today, in the corner opposite the create button: back to
         // today at whichever level the tab is on.
@@ -342,6 +456,31 @@ struct RootView: View {
             }
         }
         #endif
+        .overlay { createScrim }
+        // One create button for the whole app, floating above the tab bar.
+        // What a tap means depends on the screen — see `handleCreateTap` —
+        // and holding it offers Inbox, Today and This Week from anywhere.
+        .overlay(alignment: .bottomTrailing) {
+            // Withdrawn while a list is in multi-select: the button sits in
+            // the corner the action bar occupies, and "new to-do" is not an
+            // action on a selection. See `MultiSelectPresence`.
+            if !multiSelect.isActive {
+                CreateButton(
+                    expansion: $createExpansion,
+                    menuItems: listsMenuItems,
+                    onTap: handleCreateTap,
+                    onPick: { createAndReveal(in: $0.destination) }
+                )
+                .padding(.bottom, Theme.Metrics.createButtonTabBarClearance)
+                // Scales out of the corner it sits in rather than blinking.
+                .transition(.scale(scale: 0.5, anchor: .bottomTrailing).combined(with: .opacity))
+            }
+        }
+        // Leaving the screen a menu was opened on takes the menu with it.
+        .onChange(of: showsListsMenu) { _, shows in
+            if !shows, createExpansion == .menu { createExpansion = .none }
+        }
+        .animation(Theme.Animation.panel, value: createExpansion)
         .animation(Theme.Animation.panel, value: windowState.tab)
         .animation(Theme.Animation.panel, value: multiSelect.isActive)
         .task {
@@ -438,7 +577,30 @@ struct RootView: View {
     /// `showsInboxTab` — so this list is what Cmd+N's capture has to reach.
     private var listsTab: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
-            SidebarView(selection: listSelection, selectedTodo: $selectedTodo)
+            SidebarView(
+                selection: listSelection,
+                selectedTodo: $selectedTodo,
+                creation: $sidebarCreation
+            )
+                #if os(iOS)
+                // Going back to the sidebar on a phone leaves the split
+                // view's selection on the list just left until something
+                // else updates it — so the create button went on creating
+                // into a list nobody could see, and asking to show that same
+                // list again changed nothing and so pushed nothing. Clearing
+                // it as the sidebar comes back keeps "no list chosen" true
+                // while the sidebar is in front.
+                //
+                // Only once it has been covered: at launch the sidebar
+                // appears for a moment before the restored list is pushed
+                // over it, and clearing then would undo the restore.
+                .onAppear {
+                    guard horizontalSizeClass == .compact, sidebarCover.wasCovered else { return }
+                    sidebarCover.wasCovered = false
+                    if windowState.list != nil { windowState.list = nil }
+                }
+                .onDisappear { sidebarCover.wasCovered = true }
+                #endif
                 .navigationSplitViewColumnWidth(
                     min: 200, ideal: Theme.Metrics.sidebarWidth, max: 320
                 )
@@ -448,10 +610,9 @@ struct RootView: View {
                     destination: windowState.list ?? .today,
                     selectedTodo: $selectedTodo,
                     createRequest: createCount(for: .lists),
-                    // Only while it is actually showing the Inbox: a captured
-                    // to-do went there, and no other list should take the caret
-                    // for it.
-                    capturedTodo: windowState.list == .inbox ? $capturedTodo : nil,
+                    // Claimed only by the list it was created for; see
+                    // `DestinationTodoList.claimCapturedTodo`.
+                    capturedTodo: $capturedTodo,
                     windowID: windowState.id,
                     isShowing: windowState.tab == .lists
                 )
@@ -539,34 +700,6 @@ struct RootView: View {
             listIdentifiers: settings.importReminderLists,
             context: context
         )
-    }
-}
-
-/// The floating "new" button, shared by every tab that can create something.
-///
-/// Only the appearance lives here; what a tap *means* is the open screen's
-/// business, which is why this takes a bare closure.
-struct CreateButton: View {
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: "plus")
-                .font(.system(size: Theme.Metrics.createButtonGlyphSize, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(
-                    width: Theme.Metrics.createButtonSize,
-                    height: Theme.Metrics.createButtonSize
-                )
-        }
-        .buttonBorderShape(.circle)
-        .buttonStyle(.glassProminent)
-        .padding(.trailing, Theme.Metrics.createButtonInset)
-        .padding(.bottom, Theme.Metrics.createButtonInset)
-        .accessibilityLabel("New To-Do")
-        // No keyboard shortcut of its own. Cmd+N is the Inbox capture command
-        // — see `AppCommands` — and a second binding here meant one keystroke
-        // both captured to the Inbox *and* created into the open screen.
     }
 }
 

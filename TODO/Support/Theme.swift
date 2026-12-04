@@ -98,6 +98,21 @@ enum Theme {
         static let createButtonInset: CGFloat = 22
         #endif
 
+        /// The create button's hold picker: how far out its targets sit, how
+        /// big they are, and how close glass shapes come before they merge —
+        /// close enough that a target beads off the button on its way out,
+        /// not so close that the ring at rest reads as one blob.
+        #if os(macOS)
+        static let createPickerRadius: CGFloat = 66
+        static let createPickerTargetSize: CGFloat = 32
+        static let createPickerGlyphSize: CGFloat = 14
+        #else
+        static let createPickerRadius: CGFloat = 96
+        static let createPickerTargetSize: CGFloat = 48
+        static let createPickerGlyphSize: CGFloat = 19
+        #endif
+        static let createPickerMergeSpacing: CGFloat = 14
+
         /// Clearance below the last row so the floating button never covers it.
         #if os(macOS)
         static let listBottomClearance: CGFloat = 52
