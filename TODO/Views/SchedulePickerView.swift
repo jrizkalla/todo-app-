@@ -38,6 +38,38 @@ struct SchedulePickerView: View {
     /// finger on a phone is not reaching for a keyboard next.
     var acceptsTypedDate = false
 
+    /// Which of the to-do's two dates the panel sets.
+    ///
+    /// One panel for both because they are the same question — "which day?" —
+    /// asked about different facts, and a deadline picked from a different
+    /// panel would have to be learned twice. Only the answers that make no
+    /// sense for a deadline drop out: a week (a deadline is a day), Someday
+    /// (no deadline is what Clear says), and the reminder and repeat rows.
+    var field: Field = .when
+
+    enum Field {
+        /// The day the user plans to do the work: `assignedDate`.
+        case when
+        /// The day the work is owed: `dueDate`.
+        case deadline
+    }
+
+    /// The panel set up for the deadline. Weeks are not something a deadline
+    /// can be, so there is no week callback to supply.
+    static func deadline(
+        todo: Todo? = nil,
+        onPick: @escaping (Date?, _ hasTime: Bool) -> Void,
+        onDismiss: @escaping () -> Void
+    ) -> SchedulePickerView {
+        SchedulePickerView(
+            todo: todo,
+            onPick: onPick,
+            onPickWeek: { _ in },
+            onDismiss: onDismiss,
+            field: .deadline
+        )
+    }
+
     @Environment(AppSettings.self) private var settings
 
     /// First day of the month the grid is showing.
@@ -51,9 +83,12 @@ struct SchedulePickerView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SchedulePickerParts.Header(title: "When?", onDismiss: onDismiss)
+            SchedulePickerParts.Header(
+                title: field == .when ? "When?" : "Deadline",
+                onDismiss: onDismiss
+            )
 
-            if acceptsTypedDate {
+            if acceptsTypedDate && field == .when {
                 QuickDateField(
                     onCommit: { date, hasTime in
                         onPick(date, hasTime)
@@ -73,7 +108,7 @@ struct SchedulePickerView: View {
                 title: "Today",
                 symbol: "star.fill",
                 tint: .yellow,
-                isSelected: isSelected(today) && todo?.assignedHasTime == false
+                isSelected: isSelected(today) && currentHasTime == false
             ) {
                 onPick(today, false)
             }
@@ -82,7 +117,7 @@ struct SchedulePickerView: View {
                 title: "This Evening",
                 symbol: "moon.fill",
                 tint: .indigo,
-                isSelected: isSelected(today) && todo?.assignedHasTime == true
+                isSelected: isSelected(today) && currentHasTime == true
             ) {
                 onPick(calendar.date(bySettingHour: eveningHour, minute: 0, second: 0, of: today), true)
             }
@@ -92,38 +127,42 @@ struct SchedulePickerView: View {
             // is not for today is "sometime this week", and making the user
             // pick an arbitrary Wednesday to express that is what these are
             // here to avoid.
-            ForEach(WeekSchedule.allCases, id: \.self) { week in
-                shortcut(
-                    title: week.label,
-                    symbol: week.symbolName,
-                    tint: week == .thisWeek ? .green : .mint,
-                    isSelected: currentWeek == week
-                ) {
-                    onPickWeek(week)
+            if field == .when {
+                ForEach(WeekSchedule.allCases, id: \.self) { week in
+                    shortcut(
+                        title: week.label,
+                        symbol: week.symbolName,
+                        tint: week == .thisWeek ? .green : .mint,
+                        isSelected: currentWeek == week
+                    ) {
+                        onPickWeek(week)
+                    }
                 }
             }
 
             monthGrid
 
-            shortcut(
-                title: "Someday",
-                symbol: "archivebox.fill",
-                tint: .brown,
-                // A week-planned to-do is not Someday: it has been placed in
-                // time, just not on a day. Without the week test here both rows
-                // would read as selected at once.
-                isSelected: todo.map {
-                    $0.assignedDate == nil && $0.weekAnchor == nil && $0.isScheduled
-                } ?? false
-            ) {
-                // Someday is "no date", which the filing rules read as Anytime
-                // when the to-do has a home and Inbox when it does not.
-                onPick(nil, false)
+            if field == .when {
+                shortcut(
+                    title: "Someday",
+                    symbol: "archivebox.fill",
+                    tint: .brown,
+                    // A week-planned to-do is not Someday: it has been placed in
+                    // time, just not on a day. Without the week test here both rows
+                    // would read as selected at once.
+                    isSelected: todo.map {
+                        $0.assignedDate == nil && $0.weekAnchor == nil && $0.isScheduled
+                    } ?? false
+                ) {
+                    // Someday is "no date", which the filing rules read as Anytime
+                    // when the to-do has a home and Inbox when it does not.
+                    onPick(nil, false)
+                }
             }
 
             Divider().padding(.vertical, 6)
 
-            if let onAddReminder {
+            if let onAddReminder, field == .when {
                 Button(action: onAddReminder) {
                     Label("Add Reminder", systemImage: "plus")
                         .font(.callout)
@@ -137,7 +176,7 @@ struct SchedulePickerView: View {
             // way to the repeat panel is here rather than only in the editor —
             // the swipe that schedules something is also where a user realises
             // it should recur.
-            if let onRepeat {
+            if let onRepeat, field == .when {
                 Button(action: onRepeat) {
                     Label(
                         todo?.effectiveRecurrenceRule.map { "Repeats \($0.summary)" } ?? "Repeat…",
@@ -155,7 +194,7 @@ struct SchedulePickerView: View {
         .padding(16)
         .frame(maxWidth: 360)
         .onAppear {
-            visibleMonth = todo?.assignedDate ?? today
+            visibleMonth = currentDate ?? today
         }
     }
 
@@ -319,9 +358,25 @@ struct SchedulePickerView: View {
 
     // MARK: Dates
 
+    /// The date this panel is editing, as the to-do holds it now.
+    private var currentDate: Date? {
+        switch field {
+        case .when: todo?.assignedDate
+        case .deadline: todo?.dueDate
+        }
+    }
+
+    /// Whether that date carries a time. Nil with no single to-do to read.
+    private var currentHasTime: Bool? {
+        switch field {
+        case .when: todo?.assignedHasTime
+        case .deadline: todo?.dueHasTime
+        }
+    }
+
     private func isSelected(_ day: Date) -> Bool {
-        guard let assigned = todo?.assignedDate else { return false }
-        return calendar.isDate(assigned, inSameDayAs: day)
+        guard let current = currentDate else { return false }
+        return calendar.isDate(current, inSameDayAs: day)
     }
 
     /// The week shortcut currently reflecting this to-do, if either does.
@@ -331,7 +386,8 @@ struct SchedulePickerView: View {
     /// Sunday to-do is "this week" or "last week" depending on that setting,
     /// and the picker must not disagree with the list it schedules into.
     private var currentWeek: WeekSchedule? {
-        todo?.weekSchedule(calendar: calendar)
+        guard field == .when else { return nil }
+        return todo?.weekSchedule(calendar: calendar)
     }
 
     /// Weekday initials in the user's week-start order.

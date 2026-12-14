@@ -130,3 +130,50 @@ enum SchedulePickerParts {
             .frame(width: 22)
     }
 }
+
+extension View {
+    /// Present a picker panel as a sheet exactly as tall as the panel.
+    ///
+    /// The panels are a fixed stack of rows, not a list, so a stock `.medium`
+    /// detent on a phone is shorter than they are: the stack overflows the
+    /// sheet both ways, centred, and the header and the first shortcuts sit
+    /// cut off above the top edge until the sheet is dragged up. Measuring the
+    /// panel and asking for that height opens it whole in one step.
+    ///
+    /// Wrapped in a scroll view so a panel taller than the screen — a large
+    /// Dynamic Type size, a phone in landscape — scrolls instead of clipping.
+    /// It does not bounce when everything fits.
+    func fittedPickerSheet() -> some View {
+        modifier(FittedPickerSheet())
+    }
+}
+
+private struct FittedPickerSheet: ViewModifier {
+    /// The panel's natural height, once it has been laid out.
+    @State private var contentHeight: CGFloat?
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        ScrollView {
+            content
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    proxy.size.height
+                } action: { height in
+                    contentHeight = height
+                }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .presentationDetents(detents)
+        #else
+        // A macOS sheet already sizes itself to what it holds.
+        content
+        #endif
+    }
+
+    #if os(iOS)
+    private var detents: Set<PresentationDetent> {
+        guard let contentHeight, contentHeight > 0 else { return [.large] }
+        return [.height(contentHeight.rounded(.up))]
+    }
+    #endif
+}

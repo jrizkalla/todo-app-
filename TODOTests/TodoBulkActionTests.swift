@@ -188,6 +188,51 @@ struct TodoBulkActionTests {
         #expect(UndoStack.shared.undoable.count == 1)
     }
 
+    // MARK: Deadlines
+
+    @Test func settingADeadlineOnASelectionIsOneUndoableAction() throws {
+        let context = try makeContext()
+        freshStack()
+        let todos = makeTodos(in: context)
+        let day = Calendar.current.startOfDay(for: Date())
+
+        TodoStore(context: context).setDeadline(todos, to: day)
+
+        #expect(todos.allSatisfy { $0.dueDate == day && !$0.dueHasTime })
+        #expect(UndoStack.shared.undoable.count == 1)
+
+        UndoStack.shared.undo(in: context)
+        #expect(todos.allSatisfy { $0.dueDate == nil })
+    }
+
+    /// A deadline is not a placement: setting one leaves the planned day and
+    /// week alone, which is what keeps the button from moving rows off a list.
+    @Test func settingADeadlineKeepsTheScheduledDay() throws {
+        let context = try makeContext()
+        freshStack()
+        let store = TodoStore(context: context)
+        let todos = makeTodos(in: context)
+        let day = Calendar.current.startOfDay(for: Date())
+        let due = try #require(Calendar.current.date(byAdding: .day, value: 4, to: day))
+        store.schedule(todos, to: day)
+
+        store.setDeadline(todos, to: due)
+
+        #expect(todos.allSatisfy { $0.assignedDate == day && $0.dueDate == due })
+    }
+
+    @Test func clearingADeadlineDropsItsTime() throws {
+        let context = try makeContext()
+        freshStack()
+        let store = TodoStore(context: context)
+        let todos = makeTodos(2, in: context)
+        store.setDeadline(todos, to: Date(), hasTime: true)
+
+        store.setDeadline(todos, to: nil, hasTime: true)
+
+        #expect(todos.allSatisfy { $0.dueDate == nil && !$0.dueHasTime })
+    }
+
     // MARK: Filing
 
     @Test func movingASelectionToASpaceFilesEveryRow() throws {

@@ -503,7 +503,7 @@ private struct RangedCalendarView: View {
                 onDismiss: { schedulingTodo = nil },
                 acceptsTypedDate: true
             )
-            .presentationDetents([.medium, .large])
+            .fittedPickerSheet()
         }
         .sheet(item: $movingTodo) { todo in
             MoveDestinationView(

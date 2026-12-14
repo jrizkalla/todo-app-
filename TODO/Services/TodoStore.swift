@@ -283,6 +283,20 @@ struct TodoStore {
         }
     }
 
+    /// Set or clear a to-do's deadline, recording it so it can be put back.
+    ///
+    /// The deadline counterpart of `schedule`. Unlike it, nothing else about
+    /// the placement changes: a deadline says when the work is owed, not when
+    /// the user means to do it, so the day or week it is planned for stays.
+    func setDeadline(_ todo: Todo, to date: Date?, hasTime: Bool = false) {
+        recordingUndo(date == nil ? "Clear Deadline" : "Set Deadline", on: todo) {
+            update(todo) {
+                $0.dueDate = date
+                $0.dueHasTime = date == nil ? false : hasTime
+            }
+        }
+    }
+
     /// Plan a to-do into this week or next, recording the move so it can be
     /// put back.
     ///

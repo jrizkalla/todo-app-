@@ -5,7 +5,7 @@ import SwiftUI
 /// Everything the row's own context menu offers, applied to the whole
 /// selection. The split between the buttons on the bar and the items behind
 /// the ellipsis is by *frequency*, not by importance: complete, schedule,
-/// move and delete are what a batch is usually gathered up for, and putting
+/// deadline, move and delete are what a batch is usually gathered up for, and putting
 /// the rest one press deeper keeps the bar readable on a phone.
 ///
 /// Deliberately a dumb view over a list of closures. It has no access to the
@@ -27,6 +27,7 @@ struct MultiSelectBar: View {
     var onToggleAll: () -> Void
     var onSetState: (CompletionState) -> Void
     var onSchedule: () -> Void
+    var onDeadline: () -> Void
     var onMove: () -> Void
     var onMoveToSpace: (Space?) -> Void
     var onDuplicate: () -> Void
@@ -49,6 +50,10 @@ struct MultiSelectBar: View {
                 )
 
                 action("When", systemImage: "calendar", action: onSchedule)
+
+                // Beside When because it is the same panel over the other date,
+                // and the same glyph the row's deadline badge wears.
+                action("Deadline", systemImage: "target", action: onDeadline)
 
                 action("Move", systemImage: "folder", action: onMove)
 
@@ -79,7 +84,7 @@ struct MultiSelectBar: View {
         .accessibilityLabel("\(count) selected")
     }
 
-    /// Buttons are tighter on a phone, where five of them plus the count and
+    /// Buttons are tighter on a phone, where six of them plus the count and
     /// Done have to fit across the narrowest screen the app runs on.
     #if os(macOS)
     private var barSpacing: CGFloat { 4 }
@@ -185,7 +190,7 @@ struct MultiSelectBar: View {
     }
 
     /// Glyph over caption, the shape a bottom action bar has on both
-    /// platforms. The title stays visible rather than becoming a tooltip: five
+    /// platforms. The title stays visible rather than becoming a tooltip: six
     /// unlabelled glyphs is a puzzle, and the bar is only on screen briefly.
     private func barLabel(_ title: String, systemImage: String) -> some View {
         VStack(spacing: 2) {
@@ -195,7 +200,7 @@ struct MultiSelectBar: View {
             Text(title)
                 .font(.caption2)
                 // Shrink rather than wrap or truncate on the narrowest phones,
-                // where five captions plus the count and Done are tight.
+                // where six captions plus the count and Done are tight.
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
                 .fixedSize(horizontal: false, vertical: true)
@@ -228,7 +233,8 @@ extension View {
 }
 
 extension View {
-    /// The panels the bar raises: scheduling, moving, and the delete warning.
+    /// The panels the bar raises: scheduling, the deadline, moving, and the
+    /// delete warning.
     ///
     /// Gathered into one modifier because they are three presentations over
     /// one selection and belong together — and because attaching them inline
@@ -238,29 +244,37 @@ extension View {
     /// to title themselves, and what they report back is a date or a
     /// destination — which is a value, not something bound to one row — so
     /// nothing about them needed a bulk variant.
+    /// - Parameter deadlineTodo: the sole selected to-do, if there is one,
+    ///   whose current deadline the deadline panel marks.
     /// - Parameter schedulingAcceptsTypedDate: whether the scheduling panel
     ///   should offer its typed-date field, which it earns when the panel was
     ///   raised from the keyboard. See `SchedulePickerView.acceptsTypedDate`.
     func multiSelectPanels(
         isScheduling: Binding<Bool>,
+        isSettingDeadline: Binding<Bool>,
+        deadlineTodo: Todo? = nil,
         isMoving: Binding<Bool>,
         isConfirmingDelete: Binding<Bool>,
         deletePrompt: String,
         schedulingAcceptsTypedDate: Bool = false,
         onPickDate: @escaping (Date?, Bool) -> Void,
         onPickWeek: @escaping (WeekSchedule) -> Void,
+        onPickDeadline: @escaping (Date?, Bool) -> Void,
         onPickDestination: @escaping (MoveDestinationView.Destination) -> Void,
         onConfirmDelete: @escaping () -> Void
     ) -> some View {
         modifier(
             MultiSelectPanels(
                 isScheduling: isScheduling,
+                isSettingDeadline: isSettingDeadline,
+                deadlineTodo: deadlineTodo,
                 isMoving: isMoving,
                 isConfirmingDelete: isConfirmingDelete,
                 deletePrompt: deletePrompt,
                 schedulingAcceptsTypedDate: schedulingAcceptsTypedDate,
                 onPickDate: onPickDate,
                 onPickWeek: onPickWeek,
+                onPickDeadline: onPickDeadline,
                 onPickDestination: onPickDestination,
                 onConfirmDelete: onConfirmDelete
             )
@@ -270,12 +284,17 @@ extension View {
 
 private struct MultiSelectPanels: ViewModifier {
     @Binding var isScheduling: Bool
+    @Binding var isSettingDeadline: Bool
+    /// The one selected to-do, so the deadline panel can show its current
+    /// deadline. Nil over several, which have no single value to show.
+    let deadlineTodo: Todo?
     @Binding var isMoving: Bool
     @Binding var isConfirmingDelete: Bool
     let deletePrompt: String
     let schedulingAcceptsTypedDate: Bool
     let onPickDate: (Date?, Bool) -> Void
     let onPickWeek: (WeekSchedule) -> Void
+    let onPickDeadline: (Date?, Bool) -> Void
     let onPickDestination: (MoveDestinationView.Destination) -> Void
     let onConfirmDelete: () -> Void
 
@@ -294,7 +313,18 @@ private struct MultiSelectPanels: ViewModifier {
                     onDismiss: { isScheduling = false },
                     acceptsTypedDate: schedulingAcceptsTypedDate
                 )
-                .presentationDetents([.medium, .large])
+                .fittedPickerSheet()
+            }
+            .sheet(isPresented: $isSettingDeadline) {
+                SchedulePickerView.deadline(
+                    todo: deadlineTodo,
+                    onPick: { date, hasTime in
+                        onPickDeadline(date, hasTime)
+                        isSettingDeadline = false
+                    },
+                    onDismiss: { isSettingDeadline = false }
+                )
+                .fittedPickerSheet()
             }
             .sheet(isPresented: $isMoving) {
                 MoveDestinationView(
@@ -329,6 +359,7 @@ private struct MultiSelectPanels: ViewModifier {
             onToggleAll: {},
             onSetState: { _ in },
             onSchedule: {},
+            onDeadline: {},
             onMove: {},
             onMoveToSpace: { _ in },
             onDuplicate: {},

@@ -129,6 +129,18 @@ extension TodoStore {
         }
     }
 
+    /// Give every selected to-do the same deadline, or clear them all.
+    func setDeadline(_ todos: [Todo], to date: Date?, hasTime: Bool = false) {
+        guard !todos.isEmpty else { return }
+        let verb = date == nil ? "Clear Deadline" : "Set Deadline"
+        recordingUndo(bulkName(verb, count: todos.count, plural: false), on: todos) {
+            for todo in todos {
+                setDeadline(todo, to: date, hasTime: hasTime)
+            }
+            save()
+        }
+    }
+
     // MARK: Filing
 
     /// Move every selected to-do into one space.

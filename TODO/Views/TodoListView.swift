@@ -312,6 +312,8 @@ private struct DestinationTodoList: View {
     @State private var awaitingCaretID: UUID?
     /// Set while the bulk scheduling panel is open.
     @State private var isSchedulingSelection = false
+    /// Set while the deadline panel is open over the selection.
+    @State private var isSettingSelectionDeadline = false
     /// Set while the bulk "move to" picker is open.
     @State private var isMovingSelection = false
     /// Set while confirming a bulk delete.
@@ -668,7 +670,7 @@ private struct DestinationTodoList: View {
                     },
                     acceptsTypedDate: schedulingFromKeyboard
                 )
-                .presentationDetents([.medium, .large])
+                .fittedPickerSheet()
             }
             .sheet(item: $repeatingTodo) { todo in
                 RecurrencePickerView(
@@ -714,6 +716,8 @@ private struct DestinationTodoList: View {
             }
             .multiSelectPanels(
                 isScheduling: $isSchedulingSelection,
+                isSettingDeadline: $isSettingSelectionDeadline,
+                deadlineTodo: selectedTodos.count == 1 ? selectedTodos.first : nil,
                 isMoving: $isMovingSelection,
                 isConfirmingDelete: $isConfirmingBulkDelete,
                 deletePrompt: bulkDeletePrompt,
@@ -728,6 +732,11 @@ private struct DestinationTodoList: View {
                 onPickWeek: { week in
                     withAnimation(Theme.Animation.listChange) {
                         store.schedule(selectedTodos, forWeek: week)
+                    }
+                },
+                onPickDeadline: { date, hasTime in
+                    withAnimation(Theme.Animation.listChange) {
+                        store.setDeadline(selectedTodos, to: date, hasTime: hasTime)
                     }
                 },
                 onPickDestination: { destination in
@@ -1679,6 +1688,9 @@ private struct DestinationTodoList: View {
                     isSchedulingSelection = true
                 }
             },
+            // One path for one row or many: a deadline has no repeat or reminder
+            // rows to hand a single to-do, so the bulk panel and verb serve both.
+            onDeadline: { isSettingSelectionDeadline = true },
             onMove: {
                 if let sole {
                     movingTodo = sole
