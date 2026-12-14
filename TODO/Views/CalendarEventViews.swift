@@ -48,21 +48,38 @@ struct CalendarEventRow: View {
 ///
 /// As tall as its events up to `maxHeight`, and scrolling past that, so a busy
 /// day's calendar never takes more than its share of the screen from the
-/// to-dos beneath it. Folds away entirely while `isCollapsed`.
+/// to-dos beneath it. `collapsedBy` folds that many points of it away, the
+/// events sliding up out of sight as it goes, so whoever owns the panel can
+/// fold it as gradually as it likes.
 struct CalendarEventsPanel: View {
     let events: [CalendarEvent]
     let maxHeight: CGFloat
     var horizontalInset: CGFloat = 0
-    var isCollapsed: Bool = false
+    /// How much of the panel is folded away: 0 shows all of it, `fullHeight`
+    /// none.
+    var collapsedBy: CGFloat = 0
 
     /// What the events measure laid out in full, learned from the stack
-    /// itself.
+    /// itself and handed up so the owner knows how tall the panel is.
     ///
     /// Measured rather than left to the layout: offered a quarter of the page,
     /// a `ScrollView` takes all of it, so one event sat alone in the middle of
     /// a band of empty space. A `ViewThatFits` choosing between the plain stack
     /// and the scrolling one did the same once the two were framed together.
-    @State private var contentHeight: CGFloat = 0
+    @Binding var contentHeight: CGFloat
+
+    /// The panel's height with nothing folded away.
+    static func fullHeight(contentHeight: CGFloat, maxHeight: CGFloat) -> CGFloat {
+        min(contentHeight, max(maxHeight, 0))
+    }
+
+    private var fullHeight: CGFloat {
+        Self.fullHeight(contentHeight: contentHeight, maxHeight: maxHeight)
+    }
+
+    private var visibleHeight: CGFloat {
+        max(fullHeight - collapsedBy, 0)
+    }
 
     var body: some View {
         ScrollView(.vertical) {
@@ -74,12 +91,14 @@ struct CalendarEventsPanel: View {
         // Scrolls only when the events outgrow the cap.
         .scrollBounceBehavior(.basedOnSize)
         .scrollIndicators(.automatic)
-        .frame(height: isCollapsed ? 0 : min(contentHeight, max(maxHeight, 0)))
+        .frame(height: fullHeight)
+        // Folding trims the top, so the events slide up and away under
+        // whatever sits above the panel, the way a list's rows scroll off.
+        .frame(height: visibleHeight, alignment: .bottom)
         .clipped()
-        .opacity(isCollapsed ? 0 : 1)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Calendar events")
-        .accessibilityHidden(isCollapsed)
+        .accessibilityHidden(fullHeight > 0 && visibleHeight == 0)
     }
 
     private var stack: some View {
