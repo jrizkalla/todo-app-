@@ -1,0 +1,180 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "extended-srgb:0.30980,0.70196,0.76863,1.00000",
+          "extended-srgb:0.16471,0.35294,0.54902,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.3,
+            "y": 0
+          },
+          "stop": {
+            "x": 0.7,
+            "y": 1
+          }
+        }
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "extended-srgb:0.17255,0.17255,0.18039,1.00000",
+          "extended-srgb:0.04314,0.04314,0.04706,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.5,
+            "y": 0
+          },
+          "stop": {
+            "x": 0.5,
+            "y": 1
+          }
+        }
+      }
+    }
+  ],
+  "groups": [
+    {
+      "name": "Now line",
+      "layers": [
+        {
+          "name": "6-now-line",
+          "image-name-specializations": [
+            {
+              "value": "6-now-line.svg"
+            },
+            {
+              "appearance": "tinted",
+              "value": "6-now-line-mono.svg"
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.4
+      }
+    },
+    {
+      "name": "Blocks",
+      "layers": [
+        {
+          "name": "5-open",
+          "image-name-specializations": [
+            {
+              "value": "5-open.svg"
+            },
+            {
+              "appearance": "dark",
+              "value": "5-open-dark.svg"
+            },
+            {
+              "appearance": "tinted",
+              "value": "5-open-mono.svg"
+            }
+          ]
+        },
+        {
+          "name": "4-started",
+          "image-name-specializations": [
+            {
+              "value": "4-started.svg"
+            },
+            {
+              "appearance": "dark",
+              "value": "4-started-dark.svg"
+            },
+            {
+              "appearance": "tinted",
+              "value": "4-started-mono.svg"
+            }
+          ]
+        },
+        {
+          "name": "3-done",
+          "image-name-specializations": [
+            {
+              "value": "3-done.svg"
+            },
+            {
+              "appearance": "dark",
+              "value": "3-done-dark.svg"
+            },
+            {
+              "appearance": "tinted",
+              "value": "3-done-mono.svg"
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.4
+      }
+    },
+    {
+      "name": "Page",
+      "layers": [
+        {
+          "name": "2-header",
+          "image-name-specializations": [
+            {
+              "value": "2-header.svg"
+            },
+            {
+              "appearance": "dark",
+              "value": "2-header-dark.svg"
+            },
+            {
+              "appearance": "tinted",
+              "value": "2-header-mono.svg"
+            }
+          ]
+        },
+        {
+          "name": "1-page",
+          "image-name-specializations": [
+            {
+              "value": "1-page.svg"
+            },
+            {
+              "appearance": "dark",
+              "value": "1-page-dark.svg"
+            },
+            {
+              "appearance": "tinted",
+              "value": "1-page-mono.svg"
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.4
+      }
+    }
+  ],
+  "supported-platforms": {
+    "circles": [
+      "watchOS"
+    ],
+    "squares": "shared"
+  }
+}
