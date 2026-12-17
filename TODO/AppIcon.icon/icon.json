@@ -3,16 +3,16 @@
     {
       "value": {
         "linear-gradient": [
-          "extended-srgb:0.30980,0.70196,0.76863,1.00000",
-          "extended-srgb:0.16471,0.35294,0.54902,1.00000"
+          "extended-srgb:1.00000,1.00000,1.00000,1.00000",
+          "extended-srgb:0.94510,0.94902,0.95686,1.00000"
         ],
         "orientation": {
           "start": {
-            "x": 0.3,
+            "x": 0.5,
             "y": 0
           },
           "stop": {
-            "x": 0.7,
+            "x": 0.5,
             "y": 1
           }
         }
@@ -43,14 +43,14 @@
       "name": "Now line",
       "layers": [
         {
-          "name": "6-now-line",
+          "name": "4-now-line",
           "image-name-specializations": [
             {
-              "value": "6-now-line.svg"
+              "value": "4-now-line.svg"
             },
             {
               "appearance": "tinted",
-              "value": "6-now-line-mono.svg"
+              "value": "4-now-line-mono.svg"
             }
           ]
         }
@@ -61,57 +61,45 @@
       },
       "translucency": {
         "enabled": true,
-        "value": 0.4
+        "value": 0.3
       }
     },
     {
       "name": "Blocks",
       "layers": [
         {
-          "name": "5-open",
+          "name": "3-open",
           "image-name-specializations": [
             {
-              "value": "5-open.svg"
-            },
-            {
-              "appearance": "dark",
-              "value": "5-open-dark.svg"
+              "value": "3-open.svg"
             },
             {
               "appearance": "tinted",
-              "value": "5-open-mono.svg"
+              "value": "3-open-mono.svg"
             }
           ]
         },
         {
-          "name": "4-started",
+          "name": "2-started",
           "image-name-specializations": [
             {
-              "value": "4-started.svg"
-            },
-            {
-              "appearance": "dark",
-              "value": "4-started-dark.svg"
+              "value": "2-started.svg"
             },
             {
               "appearance": "tinted",
-              "value": "4-started-mono.svg"
+              "value": "2-started-mono.svg"
             }
           ]
         },
         {
-          "name": "3-done",
+          "name": "1-done",
           "image-name-specializations": [
             {
-              "value": "3-done.svg"
-            },
-            {
-              "appearance": "dark",
-              "value": "3-done-dark.svg"
+              "value": "1-done.svg"
             },
             {
               "appearance": "tinted",
-              "value": "3-done-mono.svg"
+              "value": "1-done-mono.svg"
             }
           ]
         }
@@ -122,52 +110,7 @@
       },
       "translucency": {
         "enabled": true,
-        "value": 0.4
-      }
-    },
-    {
-      "name": "Page",
-      "layers": [
-        {
-          "name": "2-header",
-          "image-name-specializations": [
-            {
-              "value": "2-header.svg"
-            },
-            {
-              "appearance": "dark",
-              "value": "2-header-dark.svg"
-            },
-            {
-              "appearance": "tinted",
-              "value": "2-header-mono.svg"
-            }
-          ]
-        },
-        {
-          "name": "1-page",
-          "image-name-specializations": [
-            {
-              "value": "1-page.svg"
-            },
-            {
-              "appearance": "dark",
-              "value": "1-page-dark.svg"
-            },
-            {
-              "appearance": "tinted",
-              "value": "1-page-mono.svg"
-            }
-          ]
-        }
-      ],
-      "shadow": {
-        "kind": "neutral",
-        "opacity": 0.5
-      },
-      "translucency": {
-        "enabled": true,
-        "value": 0.4
+        "value": 0.3
       }
     }
   ],
