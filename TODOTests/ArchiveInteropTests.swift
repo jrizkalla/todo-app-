@@ -184,6 +184,6 @@ struct ArchiveInteropTests {
             date: Date(timeIntervalSince1970: 1_800_000_000)
         )
         #expect(name.hasSuffix(".zip"))
-        #expect(name.hasPrefix("TODO-Export-"))
+        #expect(name.hasPrefix("Kalends-Export-"))
     }
 }

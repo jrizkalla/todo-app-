@@ -194,7 +194,7 @@ struct TodayWidgetView: View {
             header
 
             if entry.isUnavailable {
-                Text("Open TODO to get started.")
+                Text("Open Kalends to get started.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else if entry.items.isEmpty {

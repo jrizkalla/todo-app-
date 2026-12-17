@@ -212,7 +212,7 @@ struct DatabaseImporter {
 
         if let version = report.archiveVersion, version > ArchiveFormat.currentVersion {
             report.warnings.append(
-                "This archive was written by a newer version of TODO (format \(version)). "
+                "This archive was written by a newer version of Kalends (format \(version)). "
                 + "Anything this version doesn't recognize was skipped."
             )
         }

@@ -273,7 +273,7 @@ struct SettingsView: View {
             Section {
                 Toggle("Show calendar events", isOn: $settings.showCalendarEvents)
 
-                Text("Displays events from your calendars alongside to-dos in the calendar view. TODO never changes your calendars.")
+                Text("Displays events from your calendars alongside to-dos in the calendar view. Kalends never changes your calendars.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 

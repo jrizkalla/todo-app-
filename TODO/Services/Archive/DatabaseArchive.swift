@@ -3,7 +3,7 @@ import Foundation
 /// The shape of an exported archive: a zip of YAML files.
 ///
 /// ```
-/// TODO-Export-2026-08-11.todozip
+/// Kalends-Export-2026-08-11.todozip
 /// ├── manifest.yaml          format version, export date, record counts
 /// ├── spaces/<uuid>.yaml
 /// ├── todos/<uuid>.yaml
@@ -82,7 +82,7 @@ enum ArchiveFormat {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd-HHmm"
-        return "TODO-Export-\(formatter.string(from: date)).\(fileExtension)"
+        return "Kalends-Export-\(formatter.string(from: date)).\(fileExtension)"
     }
 }
 

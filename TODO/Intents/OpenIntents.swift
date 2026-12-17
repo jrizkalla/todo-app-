@@ -10,7 +10,7 @@ import Observation
 struct OpenTodoIntent: OpenIntent {
     static let title: LocalizedStringResource = "Open To-Do"
     static let description = IntentDescription(
-        "Opens a to-do in TODO.",
+        "Opens a to-do in Kalends.",
         categoryName: "Navigation"
     )
 
@@ -34,7 +34,7 @@ struct OpenTodoIntent: OpenIntent {
 struct OpenSpaceIntent: OpenIntent {
     static let title: LocalizedStringResource = "Open Space"
     static let description = IntentDescription(
-        "Opens a space in TODO.",
+        "Opens a space in Kalends.",
         categoryName: "Navigation"
     )
 

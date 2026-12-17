@@ -184,7 +184,7 @@ struct SpaceEditorView: View {
         } header: {
             Text("Focus")
         } footer: {
-            Text("In Settings → Focus, choose a Focus, then add TODO under Focus Filters to pick which spaces stay visible while it is on.")
+            Text("In Settings → Focus, choose a Focus, then add Kalends under Focus Filters to pick which spaces stay visible while it is on.")
         }
     }
 

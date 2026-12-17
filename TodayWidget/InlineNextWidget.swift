@@ -55,7 +55,7 @@ struct InlineNextWidgetView: View {
     /// point, so an empty string leaves the glyph stranded beside nothing,
     /// which reads as a broken widget rather than a free afternoon.
     var line: String {
-        if entry.isUnavailable { return "Open TODO" }
+        if entry.isUnavailable { return "Open Kalends" }
         if let next = entry.next { return next.title }
         if entry.isComplete { return "All done" }
         return "Nothing scheduled"

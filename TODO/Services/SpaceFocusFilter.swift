@@ -12,7 +12,7 @@ struct SpaceFocusFilterIntent: SetFocusFilterIntent {
     static var title: LocalizedStringResource = "Filter Spaces"
 
     static var description = IntentDescription(
-        "Choose which spaces stay visible in TODO while this Focus is on."
+        "Choose which spaces stay visible in Kalends while this Focus is on."
     )
 
     /// The spaces to keep visible. Empty means "no filtering" rather than "hide

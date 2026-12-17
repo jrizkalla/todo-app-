@@ -222,7 +222,7 @@ struct ProgressWidgetView: View {
 
     /// The next task when there is one; otherwise what the ring means in words.
     private var rectangularDetail: String {
-        if entry.isUnavailable { return "Open TODO to get started." }
+        if entry.isUnavailable { return "Open Kalends to get started." }
         guard let next = entry.next else { return caption }
         return next.time.map { "\($0) · \(next.title)" } ?? next.title
     }
@@ -232,7 +232,7 @@ struct ProgressWidgetView: View {
         VStack(alignment: .leading, spacing: 6) {
             header
             Spacer(minLength: 0)
-            Text("Open TODO to get started.")
+            Text("Open Kalends to get started.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
