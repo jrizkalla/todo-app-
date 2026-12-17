@@ -81,3 +81,45 @@ enum PendingCapture {
         return UUID(uuidString: raw)
     }
 }
+
+/// A Brain Dump asked for from outside the app — the Home Screen widget's + and
+/// the Brain Dump control — waiting for the app to open it.
+///
+/// The same hand-off as `PendingCapture`, through the same shared defaults:
+/// the intent runs in the widget extension, and all it can do for the app is
+/// bring it to the front.
+///
+/// Stamped with when it was asked for, and dropped once old. A press from the
+/// Lock Screen that is never unlocked would otherwise wait, and open Brain Dump
+/// out of nowhere the next time the app was opened for something else.
+enum PendingBrainDump {
+    enum Mode: String {
+        case typing, listening
+    }
+
+    static let key = "pendingBrainDump"
+    /// Posted in the app's own process when a request is left there.
+    static let didChange = Notification.Name("PendingBrainDumpDidChange")
+    /// How long a request waits for the app.
+    static let lifetime: TimeInterval = 3 * 60
+
+    private static var shared: UserDefaults? {
+        UserDefaults(suiteName: AppSchema.appGroupIdentifier)
+    }
+
+    static func set(_ mode: Mode, now: Date = Date(), in defaults: UserDefaults? = shared) {
+        defaults?.set([mode.rawValue, now.timeIntervalSince1970], forKey: key)
+    }
+
+    /// Take the waiting request, if there is a fresh one, and clear it.
+    static func take(now: Date = Date(), from defaults: UserDefaults? = shared) -> Mode? {
+        guard let defaults, let stored = defaults.array(forKey: key) else { return nil }
+        defaults.removeObject(forKey: key)
+        guard stored.count == 2,
+              let raw = stored[0] as? String, let mode = Mode(rawValue: raw),
+              let stamp = stored[1] as? Double,
+              now.timeIntervalSince1970 - stamp < lifetime
+        else { return nil }
+        return mode
+    }
+}

@@ -178,6 +178,7 @@ struct TodayWidgetView: View {
     let entry: TodayEntry
 
     @Environment(\.widgetFamily) private var family
+    @Environment(\.widgetRenderingMode) private var renderingMode
 
     /// How many rows fit in the current family.
     private var visibleCount: Int {
@@ -233,8 +234,10 @@ struct TodayWidgetView: View {
     /// Titled to match the app's Today destination, star and all — the widget is
     /// that list on the home screen, so it carries the same name and symbol as
     /// `ListDestination.today` rather than one of its own.
+    ///
+    /// The + is the app's create button: it opens Brain Dump ready to type.
     private var header: some View {
-        HStack {
+        HStack(spacing: 8) {
             Label("Today", systemImage: "star")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.tint)
@@ -246,6 +249,36 @@ struct TodayWidgetView: View {
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
             }
+
+            Button(intent: OpenBrainDumpIntent(typing: true)) {
+                addSymbol
+                    // No taller than the caption beside it, so the header
+                    // keeps its height and the list keeps its rows.
+                    .frame(width: 20, height: 20)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Add to-dos")
+        }
+    }
+
+    /// A white + on a tinted disc. The tinted and clear Home Screen styles
+    /// draw a widget in one colour, keeping only each pixel's opacity, so a
+    /// white + on a disc would come out a plain disc there: those get the
+    /// symbol whose + is cut out of the disc instead.
+    @ViewBuilder
+    private var addSymbol: some View {
+        if renderingMode == .fullColor {
+            Image(systemName: "plus")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.tint, in: .circle)
+        } else {
+            Image(systemName: "plus.circle.fill")
+                .resizable()
+                .scaledToFit()
+                .fontWeight(.bold)
+                .widgetAccentable()
         }
     }
 }

@@ -128,6 +128,11 @@ struct RootView: View {
     /// A space or project the create button's menu asked the sidebar to make.
     @State private var sidebarCreation: SidebarCreation?
 
+    /// The Brain Dump overlay, while open: how it started and what it opened
+    /// over. A tap on the create button opens it for typing, the hold
+    /// picker's mic for talking. See `BrainDumpView`.
+    @State private var brainDump: BrainDumpLaunch?
+
     /// Whether the Lists sidebar has been covered since it last appeared —
     /// see where it is set, on the sidebar.
     ///
@@ -211,6 +216,9 @@ struct RootView: View {
                 guard AppURL.action(for: url) == .newTodo else { return }
                 captureIntoInbox()
             }
+            .onReceive(NotificationCenter.default.publisher(for: PendingBrainDump.didChange)) { _ in
+                claimPendingBrainDump()
+            }
             .onChange(of: intentNavigator.pending) { _, pending in
                 guard pending != nil else { return }
                 claimIntentNavigation()
@@ -250,8 +258,7 @@ struct RootView: View {
     /// Answer Cmd+N on Today: put a new to-do in the Inbox and show it, ready
     /// to type.
     ///
-    /// Only for Today, the one tab with no list to create into — the create
-    /// button does the same there; see `handleCreateTap`. The Inbox is the
+    /// Only for Today, the one tab with no list to create into. The Inbox is the
     /// right destination precisely because Today has no opinion of its own to
     /// express: a to-do captured from a screen that is not a list has not been
     /// filed anywhere yet. Showing the Inbox afterwards is not
@@ -319,29 +326,55 @@ struct RootView: View {
             withAnimation(.spring(response: 0.32, dampingFraction: 0.8)) { createExpansion = .menu }
             return
         }
+        // Brain Dump, ready to type: one to-do or several, placed in the list on
+        // screen unless the words say otherwise.
+        createExpansion = .none
+        brainDump = BrainDumpLaunch(typing: true, placement: listOnScreen)
+    }
 
-        // A to-do's page, pushed over the Inbox or a list.
-        if selectedTodo != nil, windowState.tab == .inbox || windowState.tab == .lists {
-            createAndReveal(in: .inbox)
-            return
-        }
-
+    /// The list a tap on the create button is made over, which is where a
+    /// to-do that names no list or date of its own goes.
+    ///
+    /// `nil`, the Inbox, wherever no list is in front: a to-do's page, the
+    /// Today summary, and the calendar zoomed out past a single day.
+    private var listOnScreen: ListDestination? {
+        if selectedTodo != nil, windowState.tab == .inbox || windowState.tab == .lists { return nil }
         switch windowState.tab {
+        case .inbox:
+            return .inbox
         case .today:
-            createAndReveal(in: .inbox)
-        case .inbox, .lists:
-            createRequests[windowState.tab, default: 0] += 1
+            return nil
+        case .lists:
+            return windowState.list
         case .calendar:
             #if os(iOS)
-            // A day is a list of that day's work, as a grid or as rows; the
-            // month and year are not.
-            guard calendarNavigator.level == .day else {
-                createAndReveal(in: .inbox)
-                return
-            }
+            guard calendarNavigator.level == .day else { return nil }
+            return .forCalendarDay(calendarNavigator.selectedDay, calendar: settings.calendar)
+            #else
+            return nil
             #endif
-            createRequests[.calendar, default: 0] += 1
         }
+    }
+
+    /// Answer the hold picker: a list gets a blank to-do, ready to name;
+    /// the mic opens Brain Dump listening.
+    private func handlePick(_ target: QuickCreateTarget) {
+        if let destination = target.destination {
+            createAndReveal(in: destination)
+        } else {
+            createExpansion = .none
+            brainDump = BrainDumpLaunch(typing: false)
+        }
+    }
+
+    /// Open the Brain Dump the Home Screen widget's + or the Brain Dump control asked
+    /// for. Like `claimPendingCapture`, taken so only one window answers it.
+    /// One already open is left as it is rather than restarted.
+    private func claimPendingBrainDump() {
+        guard let mode = PendingBrainDump.take(), brainDump == nil else { return }
+        createExpansion = .none
+        selectedTodo = nil
+        brainDump = BrainDumpLaunch(typing: mode == .typing)
     }
 
     /// Whether the Lists tab's sidebar is the screen in front, where the
@@ -464,16 +497,25 @@ struct RootView: View {
             // Withdrawn while a list is in multi-select: the button sits in
             // the corner the action bar occupies, and "new to-do" is not an
             // action on a selection. See `MultiSelectPresence`.
-            if !multiSelect.isActive {
+            // Likewise during a Brain Dump, whose overlay has an Add of its own.
+            if !multiSelect.isActive && brainDump == nil {
                 CreateButton(
                     expansion: $createExpansion,
                     menuItems: listsMenuItems,
                     onTap: handleCreateTap,
-                    onPick: { createAndReveal(in: $0.destination) }
+                    onPick: handlePick
                 )
                 .padding(.bottom, Theme.Metrics.createButtonTabBarClearance)
                 // Scales out of the corner it sits in rather than blinking.
                 .transition(.scale(scale: 0.5, anchor: .bottomTrailing).combined(with: .opacity))
+            }
+        }
+        // Over everything, tab bar included: the staged to-dos are not in any
+        // list yet, so the overlay belongs to no tab.
+        .overlay {
+            if let brainDump {
+                BrainDumpView(launch: brainDump) { self.brainDump = nil }
+                    .transition(.opacity)
             }
         }
         // Leaving the screen a menu was opened on takes the menu with it.
@@ -491,6 +533,7 @@ struct RootView: View {
             // first thing owed to them rather than something to do after the
             // reminder scan.
             claimPendingCapture()
+            claimPendingBrainDump()
             // Likewise for Siri or Spotlight: an open request that launched
             // the app arrives before any window exists to observe it.
             claimIntentNavigation()
@@ -504,6 +547,7 @@ struct RootView: View {
             // The Control Center button usually finds the app already running,
             // so this — not the launch task above — is the path that answers it.
             claimPendingCapture()
+            claimPendingBrainDump()
             claimIntentNavigation()
 
             // "Overdue" and "this week" in the search index move with the

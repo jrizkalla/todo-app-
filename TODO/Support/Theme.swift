@@ -102,12 +102,16 @@ enum Theme {
         /// big they are, and how close glass shapes come before they merge —
         /// close enough that a target beads off the button on its way out,
         /// not so close that the ring at rest reads as one blob.
+        ///
+        /// The radius is what keeps four targets on a quarter circle apart:
+        /// 30° apart, neighbours are `2r·sin 15°` between centres, which has
+        /// to leave more than the merge spacing between their edges.
         #if os(macOS)
-        static let createPickerRadius: CGFloat = 66
+        static let createPickerRadius: CGFloat = 90
         static let createPickerTargetSize: CGFloat = 32
         static let createPickerGlyphSize: CGFloat = 14
         #else
-        static let createPickerRadius: CGFloat = 96
+        static let createPickerRadius: CGFloat = 120
         static let createPickerTargetSize: CGFloat = 48
         static let createPickerGlyphSize: CGFloat = 19
         #endif

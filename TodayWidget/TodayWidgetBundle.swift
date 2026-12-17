@@ -13,7 +13,8 @@ struct TodayWidgetBundle: WidgetBundle {
         InlineNextWidget()
         #endif
         // Control Center, the Lock Screen corners, and the Action button — all
-        // three come from one `ControlWidget`.
+        // three come from one `ControlWidget` each.
         AddTodoControl()
+        BrainDumpControl()
     }
 }

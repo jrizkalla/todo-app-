@@ -12,40 +12,52 @@ enum CreateControlExpansion: Equatable {
     case menu
 }
 
-/// The lists the hold picker files into, and where each sits around the button.
+/// What the hold picker offers, and where each sits around the button.
 ///
 /// A quarter circle opening up and to the left of the button, which is in the
-/// bottom trailing corner: Inbox straight left, Today on the diagonal, This
-/// Week straight up. Each is a short drag of the thumb from the button.
+/// bottom trailing corner: Inbox straight left, then Today and This Week, and
+/// Brain Dump straight up. Each is a short drag of the thumb from the button.
+///
+/// Three are lists, which file a blank to-do there. Brain Dump is not a list: it
+/// opens the overlay that turns speech into to-dos, which is why it has no
+/// `destination`.
 nonisolated enum QuickCreateTarget: CaseIterable, Identifiable, Hashable, Sendable {
-    case inbox, today, thisWeek
+    case inbox, today, thisWeek, brainDump
 
     var id: Self { self }
 
-    var destination: ListDestination {
+    var destination: ListDestination? {
         switch self {
         case .inbox: .inbox
         case .today: .today
         case .thisWeek: .thisWeek
+        case .brainDump: nil
         }
+    }
+
+    @MainActor
+    var symbolName: String {
+        destination?.symbolName ?? "mic.fill"
     }
 
     /// Measured anticlockwise from the button's right, like a unit circle.
     var angle: Angle {
         switch self {
         case .inbox: .degrees(180)
-        case .today: .degrees(135)
-        case .thisWeek: .degrees(90)
+        case .today: .degrees(150)
+        case .thisWeek: .degrees(120)
+        case .brainDump: .degrees(90)
         }
     }
 
     /// The sidebar's own colour for the list, so the picker reads as the same
-    /// three lists.
+    /// three lists — and purple for Brain Dump, which is no list.
     var tint: Color {
         switch self {
         case .inbox: .blue
         case .today: .yellow
         case .thisWeek: .green
+        case .brainDump: .purple
         }
     }
 
@@ -75,9 +87,9 @@ struct CreateMenuItem: Identifiable {
 ///   is why it is a bare closure; `RootView` routes it.
 /// - **Tap, where "new" is not a to-do** — `onTap` sets `expansion` to
 ///   `.menu`, and `menuItems` open above the button; another tap closes them.
-/// - **Press and hold** — fans Inbox, Today and This Week out on a quarter
-///   circle. The button follows the finger, and letting go over one of them
-///   calls `onPick`; letting go anywhere else puts everything back.
+/// - **Press and hold** — fans Inbox, Today, This Week and Brain Dump out on a
+///   quarter circle. The button follows the finger, and letting go over one
+///   of them calls `onPick`; letting go anywhere else puts everything back.
 ///
 /// A drag gesture rather than a `Button`, because a button cannot tell a tap
 /// from a hold-and-drag: one gesture sees the touch from start to finish and
@@ -159,7 +171,7 @@ struct CreateButton: View {
     private var button: some View {
         // Over a target the button takes on its icon, so the two merged glass
         // shapes read as one list rather than a + on top of a star.
-        Image(systemName: hovered?.destination.symbolName ?? "plus")
+        Image(systemName: hovered?.symbolName ?? "plus")
             .font(.system(size: Theme.Metrics.createButtonGlyphSize, weight: .semibold))
             .foregroundStyle(.white)
             .contentTransition(.symbolEffect(.replace))
@@ -180,7 +192,7 @@ struct CreateButton: View {
             .accessibilityElement()
             .accessibilityAddTraits(.isButton)
             .accessibilityLabel(isShowingMenu ? "Close" : "New")
-            .accessibilityHint("Touch and hold to choose a list")
+            .accessibilityHint("Touch and hold to choose a list, or to speak your to-dos")
             .accessibilityAction { handleTap() }
             .modifier(PickerAccessibilityActions(onPick: onPick))
             .animation(Theme.Animation.quick, value: isPressed)
@@ -199,7 +211,7 @@ struct CreateButton: View {
     private func targetView(_ target: QuickCreateTarget) -> some View {
         let isHovered = hovered == target
 
-        return Image(systemName: target.destination.symbolName)
+        return Image(systemName: target.symbolName)
             .font(.system(size: Theme.Metrics.createPickerGlyphSize, weight: .semibold))
             .foregroundStyle(target.tint)
             // The button carries the icon while it is over this target.
@@ -220,8 +232,8 @@ struct CreateButton: View {
             .accessibilityHidden(true)
     }
 
-    /// Fan the targets out in order — Inbox, Today, This Week — or take them
-    /// all back at once, so letting go never waits on the fan.
+    /// Fan the targets out in order — Inbox, Today, This Week, Brain Dump — or
+    /// take them all back at once, so letting go never waits on the fan.
     private func fan(open: Bool) {
         fanTask?.cancel()
         guard open else {
@@ -386,6 +398,7 @@ private struct PickerAccessibilityActions: ViewModifier {
             .accessibilityAction(named: "New To-Do in Inbox") { onPick(.inbox) }
             .accessibilityAction(named: "New To-Do in Today") { onPick(.today) }
             .accessibilityAction(named: "New To-Do in This Week") { onPick(.thisWeek) }
+            .accessibilityAction(named: "Brain Dump") { onPick(.brainDump) }
     }
 }
 
