@@ -238,4 +238,47 @@ struct ListArrangementTests {
         #expect(ListDestination.space(id).optionsKey == "space:11111111-2222-3333-4444-555555555555")
         #expect(ListDestination.project(id).optionsKey == "project:11111111-2222-3333-4444-555555555555")
     }
+
+    // MARK: Headings that navigate
+
+    @Test func placeHeadingsLeadToTheirProjectOrSpace() throws {
+        let context = try makeContext()
+        let work = Space(name: "Work", symbolName: "briefcase", colorHex: "#0A84FF", sortIndex: 0)
+        context.insert(work)
+        let project = Todo(title: "Launch", isProject: true)
+        context.insert(project)
+        project.move(toSpace: work)
+        let inside = todo("Inside", index: 0)
+        context.insert(inside)
+        project.addSubtask(inside)
+        let loose = todo("Loose", index: 1)
+        context.insert(loose)
+        loose.move(toSpace: work)
+        let unfiled = todo("Unfiled", index: 2)
+        context.insert(unfiled)
+        let done = todo("Done", index: 3, state: .completed)
+        context.insert(done)
+
+        let sections = ListArrangement.sections(
+            [inside, loose, unfiled, done], sort: .manual, grouping: .place
+        )
+        #expect(sections.map(\.destination) == [
+            nil, .space(work.uuid), .project(project.uuid), nil,
+        ])
+    }
+
+    @Test func scheduleHeadingsLeadNowhere() {
+        let sections = ListArrangement.sections(
+            [todo("A", index: 0, at: day), todo("B", index: 1)], sort: .manual, grouping: .schedule
+        )
+        #expect(sections.allSatisfy { $0.destination == nil })
+    }
+
+    @Test func listNavigatorHandsOverARequestOnce() {
+        let navigator = ListNavigator()
+        let id = UUID()
+        navigator.open(.project(id))
+        #expect(navigator.take() == .project(id))
+        #expect(navigator.take() == nil)
+    }
 }

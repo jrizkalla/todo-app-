@@ -156,6 +156,10 @@ struct RootView: View {
     /// already in front is answered at once.
     @State private var intentNavigator = IntentNavigator.shared
 
+    /// A heading or a project tapped somewhere in this window, asking for its
+    /// list. See `ListNavigator`.
+    @State private var listNavigator = ListNavigator()
+
     @State private var didRunLaunchTasks = false
     @State private var importer = RemindersImporter.shared
 
@@ -222,6 +226,14 @@ struct RootView: View {
             .onChange(of: intentNavigator.pending) { _, pending in
                 guard pending != nil else { return }
                 claimIntentNavigation()
+            }
+            .environment(listNavigator)
+            .onChange(of: listNavigator.pending) { _, _ in
+                guard let destination = listNavigator.take() else { return }
+                // Closed first: a detail page left open in the Lists tab would
+                // cover the list being asked for.
+                selectedTodo = nil
+                show(destination)
             }
     }
 

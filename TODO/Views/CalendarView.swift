@@ -156,6 +156,8 @@ private struct RangedCalendarView: View {
 
     @Environment(\.modelContext) private var context
     @Environment(AppSettings.self) private var settings
+    /// Takes the window to a project's list. Absent in previews.
+    @Environment(ListNavigator.self) private var navigator: ListNavigator?
 
     /// The dated, unresolved, Focus-visible work falling in the visible range.
     ///
@@ -1186,15 +1188,24 @@ private struct RangedCalendarView: View {
     // receives it via `dropDestination` below.
         .todoDraggable(todo)
         // Two-stage, matching the timed blocks: select, then open.
-        .onTapGesture {
-            if isSelected {
-                selectedTodo = todo
-            } else {
-                cursor.select(todo.uuid)
-            }
-        }
+        .onTapGesture { handleTap(on: todo, isSelected: isSelected) }
         .contextMenu { blockMenu(for: todo) }
         .accessibilityAddTraits(.isButton)
+    }
+
+    /// A tap on a block or an all-day chip: select it, then open its editor.
+    ///
+    /// A project goes straight to its own list instead, as its row does in a
+    /// list — see `TodoListView`.
+    private func handleTap(on todo: Todo, isSelected: Bool) {
+        if todo.isProject, let navigator {
+            cursor.select(nil)
+            navigator.open(.project(todo.uuid))
+        } else if isSelected {
+            selectedTodo = todo
+        } else {
+            cursor.select(todo.uuid)
+        }
     }
 
     /// The context menu behind a long press on anything the calendar lays out.
@@ -1773,13 +1784,7 @@ private struct RangedCalendarView: View {
             // instead. At ordinary priority the innermost control that was
             // actually hit wins, and the block sees only the taps that missed.
             .gesture(
-                TapGesture().onEnded {
-                    if isSelected {
-                        selectedTodo = todo
-                    } else {
-                        cursor.select(todo.uuid)
-                    }
-                }
+                TapGesture().onEnded { handleTap(on: todo, isSelected: isSelected) }
             )
             .modifier(
                 BlockDragModifier(

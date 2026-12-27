@@ -173,6 +173,9 @@ private struct DestinationTodoList: View {
 
     @Environment(\.modelContext) private var context
     @Environment(AppSettings.self) private var settings
+    /// Takes the window to another list. Absent in previews, where headings
+    /// are plain text and a project row taps like any other.
+    @Environment(ListNavigator.self) private var navigator: ListNavigator?
 
     /// This destination's rows, filtered and sorted by SQLite.
     ///
@@ -970,7 +973,8 @@ private struct DestinationTodoList: View {
                                 title: title,
                                 symbolName: section.symbolName,
                                 colorHex: section.colorHex,
-                                count: section.todos.count
+                                count: section.todos.count,
+                                onOpen: openAction(for: section)
                             )
                         }
                     } else {
@@ -1564,7 +1568,14 @@ private struct DestinationTodoList: View {
     /// A tap that lands on the title field never arrives here: the field is an
     /// inner control and takes its own taps, so typing in the selected row is
     /// unaffected by this. Only taps that missed every control reach the row.
+    ///
+    /// A project is a list of its own, so tapping one goes there instead. Its
+    /// details are in the row's menu and on the project's own screen.
     private func handleRowTap(_ todo: Todo) {
+        if todo.isProject, navigator != nil {
+            open(.project(todo.uuid))
+            return
+        }
         #if os(macOS)
         if selection.sole == todo.uuid {
             showDetail(for: todo)
@@ -1574,6 +1585,21 @@ private struct DestinationTodoList: View {
         dropCaret()
         withAnimation(Theme.Animation.selection) { selection.select(todo.uuid) }
         takeKeyboard()
+    }
+
+    /// What tapping a section's heading does: go to the project or space it
+    /// names. `nil` where it names neither, or names the list already open —
+    /// a space grouped by place has a heading for its own loose rows.
+    private func openAction(for section: ListSection) -> (() -> Void)? {
+        guard navigator != nil, let target = section.destination, target != destination
+        else { return nil }
+        return { open(target) }
+    }
+
+    /// Leave for another list, putting down whatever was in hand here.
+    private func open(_ target: ListDestination) {
+        endSelection()
+        navigator?.open(target)
     }
 
     /// Open the detail view, dropping focus so the keyboard does not follow.
@@ -2503,13 +2529,27 @@ private struct DestinationTodoList: View {
 }
 
 /// A grouped list's section header: what the group is, and how many rows.
+///
+/// One that names a project or space is a way there, and shows a chevron to
+/// say so.
 private struct ListSectionHeader: View {
     let title: String
     let symbolName: String?
     let colorHex: String?
     let count: Int
+    var onOpen: (() -> Void)?
 
     var body: some View {
+        if let onOpen {
+            Button(action: onOpen) { label.contentShape(Rectangle()) }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens \(title)")
+        } else {
+            label
+        }
+    }
+
+    private var label: some View {
         HStack(spacing: 6) {
             if let symbolName {
                 Image(systemName: symbolName)
@@ -2521,6 +2561,12 @@ private struct ListSectionHeader: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
+            if onOpen != nil {
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
             Spacer()
         }
         .accessibilityElement(children: .combine)

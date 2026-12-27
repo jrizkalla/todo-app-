@@ -10,6 +10,9 @@ struct ListSection: Identifiable {
     let title: String?
     var symbolName: String?
     var colorHex: String?
+    /// The list the header names, for a section that stands for a project or
+    /// a space. `nil` for headers that are not a place, such as "Scheduled".
+    var destination: ListDestination?
     var todos: [Todo]
 }
 
@@ -145,6 +148,7 @@ enum ListArrangement {
                         title: project.title.isEmpty ? "Untitled Project" : project.title,
                         symbolName: "list.bullet",
                         colorHex: project.resolvedColorHex,
+                        destination: .project(project.uuid),
                         todos: []
                     )
                 }
@@ -157,6 +161,7 @@ enum ListArrangement {
                         title: space.name.isEmpty ? "Untitled Space" : space.name,
                         symbolName: space.symbolName,
                         colorHex: space.colorHex,
+                        destination: .space(space.uuid),
                         todos: []
                     )
                 }
