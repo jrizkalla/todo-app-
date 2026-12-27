@@ -2,6 +2,41 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!--
+	  Other words that find the app in Spotlight, on iOS and macOS alike, since
+	  "Kalends" does not say what it is. Spotlight shows the word that matched
+	  under the app's name. It re-reads the list some time after an install,
+	  not at once.
+	-->
+	<key>CFBundleAlternateNames</key>
+	<array>
+		<string>Todo</string>
+		<string>Todos</string>
+		<string>To-Do</string>
+		<string>To-Dos</string>
+		<string>To Do</string>
+		<string>To Do List</string>
+		<string>Todo List</string>
+		<string>Task</string>
+		<string>Tasks</string>
+		<string>Task List</string>
+		<string>Task Manager</string>
+		<string>Checklist</string>
+		<string>List</string>
+		<string>Lists</string>
+		<string>Reminder</string>
+		<string>Reminders</string>
+		<string>Planner</string>
+		<string>Agenda</string>
+		<string>Schedule</string>
+		<string>Organizer</string>
+		<string>Productivity</string>
+		<string>Errands</string>
+		<string>Chores</string>
+		<string>Assignments</string>
+		<string>Action Items</string>
+		<string>GTD</string>
+	</array>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>remote-notification</string>
