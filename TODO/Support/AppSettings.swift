@@ -66,6 +66,14 @@ final class AppSettings {
         // makes that default hold — `bool` reads an absent key as false.
         self.showOverdue = resolved.object(forKey: Key.showOverdue) as? Bool ?? true
         self.memoryEnabled = resolved.object(forKey: Key.memoryEnabled) as? Bool ?? true
+        let headlineWords = resolved.integer(forKey: Key.summaryHeadlineWords)
+        self.summaryHeadlineWords = headlineWords > 0
+            ? headlineWords
+            : Self.defaultSummaryHeadlineWords
+
+        self.todayCardOrder = TodayCard.order(
+            saved: resolved.stringArray(forKey: Key.todayCardOrder) ?? []
+        )
 
         if let data = resolved.data(forKey: Key.userInfo),
            let decoded = try? JSONDecoder().decode(UserInfo.self, from: data) {
@@ -91,6 +99,8 @@ final class AppSettings {
         static let summaryBackground = "summaryBackground"
         static let developerDebugMode = "developerDebugMode"
         static let memoryEnabled = "memoryEnabled"
+        static let summaryHeadlineWords = "summaryHeadlineWords"
+        static let todayCardOrder = "todayCardOrder"
     }
 
     /// Backdrop behind the AI summary.
@@ -227,6 +237,30 @@ final class AppSettings {
         didSet { write(memoryEnabled, forKey: Key.memoryEnabled, was: oldValue) }
     }
 
+    /// How many words the Today screen's one-line headline is asked for.
+    /// A generated headline more than `AISummary.headlineWordTolerance` words
+    /// either side of it is not used.
+    ///
+    /// A developer setting: it is a tuning knob for the prompt, not something
+    /// a user should need. It is part of the instructions, so changing it
+    /// changes the fingerprint and the next visit writes a fresh headline.
+    var summaryHeadlineWords: Int {
+        didSet {
+            write(summaryHeadlineWords, forKey: Key.summaryHeadlineWords, was: oldValue)
+        }
+    }
+
+    static let defaultSummaryHeadlineWords = 8
+
+    /// The order of the cards on the Today sheet, top to bottom, as the user
+    /// last arranged them by dragging their titles.
+    var todayCardOrder: [TodayCard] {
+        didSet {
+            write(todayCardOrder.map(\.rawValue), forKey: Key.todayCardOrder,
+                  was: oldValue.map(\.rawValue))
+        }
+    }
+
     var developerDebugMode: Bool = false {
         didSet {
             write(developerDebugMode, forKey: Key.developerDebugMode, was: oldValue)
@@ -253,4 +287,40 @@ final class AppSettings {
             defaults.removeObject(forKey: key)
         }
     } 
+}
+
+/// A card on the Today sheet that the user can move.
+///
+/// The progress bar is not one: it leads the sheet as its title. Neither is
+/// "All clear", which stands in for the cards rather than sitting among them.
+enum TodayCard: String, CaseIterable {
+    case schedule
+    case anyTime
+    case weather
+
+    /// A saved order made whole: the cards it names, each once, in its
+    /// order, then any it leaves out (a card added in a later version, say)
+    /// in their default places at the end. Names it does not know are
+    /// dropped, so an order saved by a newer build still loads.
+    static func order(saved: [String]) -> [TodayCard] {
+        var order: [TodayCard] = []
+        for card in saved.compactMap(TodayCard.init(rawValue:)) where !order.contains(card) {
+            order.append(card)
+        }
+        return order + allCases.filter { !order.contains($0) }
+    }
+
+    /// `order` with `card` moved to where `target` is now, the cards between
+    /// them shifting over by one: dragged onto a card below, it goes under
+    /// it; onto one above, it goes over it.
+    static func moving(_ card: TodayCard, to target: TodayCard, in order: [TodayCard]) -> [TodayCard] {
+        guard card != target,
+              let from = order.firstIndex(of: card),
+              let to = order.firstIndex(of: target)
+        else { return order }
+        var moved = order
+        moved.remove(at: from)
+        moved.insert(card, at: to)
+        return moved
+    }
 }

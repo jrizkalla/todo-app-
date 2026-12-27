@@ -100,13 +100,9 @@ final class AISummaryService: ObservableObject {
     /// spends tokens on every summary and invites a stray tag in the output.
     var isRemembering = true
 
-    /// The session the most recent summary was written in.
-    ///
-    /// Rebuilt for every summary rather than carried forward: a session is
-    /// bound to its instructions, and those change as the day moves between
-    /// phases. It is kept afterwards only so the chat can continue it — `ask`
-    /// answers follow-ups in the transcript that produced the text on screen.
-    var session: LanguageModelSession!
+    /// How many words `quickSummary` is asked for. It is the only text on the
+    /// Today screen at rest, standing in for the greeting and the status line.
+    var headlineWords = AppSettings.defaultSummaryHeadlineWords
 
     init(userInfo: UserInfo) {
         self.weather = nil
@@ -158,7 +154,7 @@ final class AISummaryService: ObservableObject {
             instructions: Self.getInstructions(
                 for: phase(now: now, events: events),
                 remembering: isRemembering
-            ),
+            ) + Self.headlineInstructions(words: headlineWords),
             user: SummaryFingerprint.user(userInfo) + SummaryFingerprint.memory(memory),
             weather: SummaryFingerprint.weather(weather),
             todos: SummaryFingerprint.todos(reminders) + SummaryFingerprint.tomorrow(tomorrow),
@@ -167,11 +163,6 @@ final class AISummaryService: ObservableObject {
     }
 
     /// Everything the model is told about the day, short of the instructions.
-    ///
-    /// Built here rather than inline in `generateSummary` because the chat asks
-    /// the same question of the same day: a follow-up about what is left has to
-    /// be answered from the same facts the summary was written from, or the two
-    /// will contradict each other on screen.
     func dayPrompt(now: Date, events: [CalendarEvent]) -> Prompt {
         Prompt {
             "Current date/time: \(now.description(with: .current))"
@@ -221,75 +212,166 @@ final class AISummaryService: ObservableObject {
 
         // Built from the same values the prompt just consumed rather than by
         // re-reading them, so the two can never describe different days.
+        //
+        // The headline's instructions are in it too, so changing its length
+        // writes a new one.
         let fingerprint = SummaryFingerprint(
-            instructions: instructions,
+            instructions: instructions + Self.headlineInstructions(words: headlineWords),
             user: SummaryFingerprint.user(userInfo) + SummaryFingerprint.memory(memory),
             weather: SummaryFingerprint.weather(weather),
             todos: SummaryFingerprint.todos(reminders) + SummaryFingerprint.tomorrow(tomorrow),
             events: SummaryFingerprint.events(events)
         )
 
-        // A fresh session per summary, always — not reused when the
-        // instructions happen to match. The transcript by then holds the
-        // previous summary and every chat turn since, so reusing it would grow
-        // the context all day and let a passing question steer the next
-        // summary. The day's facts are in the prompt, so there is nothing in
-        // that history the new summary needs.
-        //
-        // The chat is the opposite case and deliberately does reuse this
-        // session: see `ask`.
-        session = LanguageModelSession(instructions: instructions)
+        // A fresh session per summary: the day's facts are all in the prompt,
+        // so an earlier summary's transcript has nothing the new one needs.
+        let session = LanguageModelSession(instructions: instructions)
 
         do {
-            let response = try await session.respond(to: prompt)
-            // Memory is pulled out before the JSON is parsed: the model is
-            // asked to emit the facts outside the object, so leaving them in
-            // would make the whole response fail to decode.
-            let (facts, body) = MemoryStore.extract(from: response.content)
-            let responseData = String(body.trimmingPrefix(/\s*```json\s*/))
-                .trimmingSuffix("```")
-            guard let summary = try? JSONDecoder().decode(
-                AISummary.self,
-                from: Data(responseData.utf8)
-            ) else { return nil }
+            let content = try await session.respond(
+                to: prompt,
+                schema: Self.summarySchema(remembering: isRemembering)
+            ).content
+            let bullets = try content.value([String].self, forProperty: "detailedSummary")
+            let facts = isRemembering
+                ? try content.value([String].self, forProperty: "memory")
+                : []
+            let summary = AISummary(
+                quickSummary: await headline(now: now, bullets: bullets),
+                detailedSummary: bullets
+            )
             return (summary, fingerprint, facts)
         } catch {
             AppLog.data.error("Summary generation failed: \(error, privacy: .public)")
-            // Cleared rather than left in place so the chat stays closed,
-            // instead of offering to continue a conversation about a summary
-            // that was never written.
-            session = nil
             return nil
         }
     }
 
-    /// Ask a follow-up question in the session the summary was written in.
+    /// The headline, written on its own once the summary is.
     ///
-    /// The same session, deliberately: it already holds the day's prompt and
-    /// the summary it produced, so "why is that urgent?" resolves against the
-    /// text on screen rather than against a cold model that would have to be
-    /// re-fed the whole day and might describe it differently.
+    /// Not part of the summary: written among the bullets it ran long nearly
+    /// every time (11 to 14 words for 8), and asking again in that session
+    /// only made it longer. A small fresh session that sees just the finished
+    /// bullets lands it almost every time, and takes about a second.
     ///
-    /// Returns the reply with any memory block stripped, plus the facts it
-    /// held, so the caller can save them the same way the summary's are saved.
-    ///
-    /// - Returns: `nil` when no summary has been generated yet, which is also
-    ///   when the chat is not offered.
-    func ask(_ question: String) async throws -> (reply: String, facts: [String])? {
-        guard let session else { return nil }
-        let response = try await session.respond(to: Prompt {
-            Self.chatInstructions
-            "The user asks: \(question)"
-        })
-        let (facts, cleaned) = MemoryStore.extract(from: response.content)
-        return (cleaned, facts)
+    /// - Returns: `nil` when no attempt lands, and the screen then says the
+    ///   greeting and status itself.
+    private func headline(now: Date, bullets: [String]) async -> String? {
+        let prompt = Self.headlinePrompt(
+            name: userInfo.name, now: now, bullets: bullets, words: headlineWords
+        )
+        for _ in 1...Self.headlineAttempts {
+            do {
+                let text = try await LanguageModelSession(
+                    instructions: Self.headlineInstructions(words: headlineWords)
+                ).respond(
+                    to: prompt,
+                    schema: Self.headlineSchema(headlineWords: headlineWords)
+                ).content.value(String.self, forProperty: "quickSummary")
+                if AISummary.headline(text, words: headlineWords) != nil { return text }
+                AppLog.data.notice(
+                    "Rejected a \(AISummary.wordCount(text))-word headline; \(self.headlineWords) were asked for"
+                )
+            } catch {
+                AppLog.data.error("Headline generation failed: \(error, privacy: .public)")
+                return nil
+            }
+        }
+        return nil
     }
 
-    /// Whether a follow-up can be asked right now.
+    /// How many fresh sessions are asked for the headline before the summary
+    /// goes without one.
+    static let headlineAttempts = 3
+
+    /// The headline session's instructions.
     ///
-    /// False until the first summary lands, since the chat's whole premise is
-    /// continuing that conversation.
-    var canChat: Bool { session != nil }
+    /// They ask for exactly `words` and say nothing of the
+    /// `AISummary.headlineWordTolerance` either side, which would only become
+    /// the new target.
+    ///
+    /// No example headlines: the model copies their length whatever it is
+    /// asked for (asked for 5 words, it wrote 8 like the examples, every
+    /// time), and at night it copied one nearly word for word. Saying what
+    /// goes in, and what to drop first when words are short, keeps it on
+    /// length at every setting from 5 up. Below about 5 it rarely gets there.
+    static func headlineInstructions(words: Int) -> String {
+        """
+        You write the only text on the user's home screen, shown large in the middle of their wallpaper. \
+        It replaces both a greeting and a line saying where the day stands, so it does both in one short \
+        sentence: greet them for the time of day (good morning, good afternoon or good evening, by name if \
+        you know it), then name the one thing to focus on next, or, once the day is done, what tomorrow \
+        holds. When there are few words to spend, drop the detail before you drop the greeting. Write one \
+        natural sentence with normal punctuation, not a list, and leave out the date and the time. It must \
+        be exactly \(words) words. Plain text only: no markdown, no emoji, no quotation marks.
+        """
+    }
+
+    /// What the headline is written from: who, when, and the summary's
+    /// bullets, which already say what matters about the day.
+    static func headlinePrompt(name: String?, now: Date, bullets: [String], words: Int) -> String {
+        let who = name.map { "The user's name is \($0)." } ?? "You do not know the user's name."
+        let when = now.formatted(.dateTime.weekday(.wide).hour().minute())
+        let day = bullets.map { "- \($0)" }.joined(separator: "\n")
+        return """
+        \(who) It is \(when).
+        Their day, as you summarized it:
+        \(day)
+
+        Write the headline. It must be exactly \(words) words.
+        """
+    }
+
+    /// The shape of the headline: the headline alone.
+    static func headlineSchema(headlineWords: Int) throws -> GenerationSchema {
+        try GenerationSchema(
+            root: DynamicGenerationSchema(
+                name: "Headline",
+                properties: [.init(
+                    name: "quickSummary",
+                    description: "Greeting plus where the day stands, exactly \(headlineWords) words",
+                    schema: DynamicGenerationSchema(type: String.self)
+                )]
+            ),
+            dependencies: []
+        )
+    }
+
+    /// The shape the summary is written in.
+    ///
+    /// The model writes to this shape directly, so its output always parses.
+    /// Built at run time rather than declared with `@Generable` because the
+    /// memory list is only there when memory is on. The headline is written
+    /// separately: see `headline(now:bullets:)`.
+    ///
+    /// Neither shape constrains the headline's length. A pattern guide could
+    /// hold it to a range as it is written, but the on-device model rejects
+    /// pattern guides (`UnsupportedGuide` on macOS 27; the iOS 27 simulator
+    /// fails them too), so it is checked afterwards instead.
+    ///
+    /// - Parameter remembering: whether to ask for the day's durable facts,
+    ///   in a list of their own.
+    static func summarySchema(remembering: Bool) throws -> GenerationSchema {
+        let list = DynamicGenerationSchema(arrayOf: DynamicGenerationSchema(type: String.self))
+        var properties: [DynamicGenerationSchema.Property] = [
+            .init(
+                name: "detailedSummary",
+                description: "Bulleted list of items summarizing their day. Each item in the array is an item in the list",
+                schema: list
+            ),
+        ]
+        if remembering {
+            properties.append(.init(
+                name: "memory",
+                description: "Durable facts learned about the user, one short statement each. Usually empty",
+                schema: list
+            ))
+        }
+        return try GenerationSchema(
+            root: DynamicGenerationSchema(name: "DaySummary", properties: properties),
+            dependencies: []
+        )
+    }
 
     /// Reduce a grown memory file back to its durable facts.
     ///
@@ -358,7 +440,10 @@ final class AISummaryService: ObservableObject {
 
 extension AISummaryService {
 
-    static func getInstructions(for phase: SummaryPhase, remembering: Bool = true) -> String {
+    static func getInstructions(
+        for phase: SummaryPhase,
+        remembering: Bool = true
+    ) -> String {
         let rest = switch phase {
         case .morning: morningInstructions
         case .midday: middayInstructions
@@ -382,15 +467,6 @@ extension AISummaryService {
     - Other user information
 
     Write as if you are speaking to the user directly, in the second person. Keep it short: at most four bullets, one sentence each. Do not repeat the raw list back to them — they can already see it. Never invent tasks, events, times, or weather that are not in the provided information.
-
-    Provide the output as JSON in the following format:
-    {
-      "quickSummary": "One sentence summary headline of the day. Do not exceed 10 words".
-      "detailedSummary": [
-        "Bulleted list of items summarizing their day",
-        "Each item in the array is an item in the list"
-      ]
-    }
 
     """
 
@@ -439,30 +515,11 @@ extension AISummaryService {
     static let memoryInstructions = """
     You keep a memory of things worth knowing about this user across days. Anything you are given under "What you remember about this user" came from you on a previous day — treat it as established and do not write it down again.
 
-    After the JSON, if and only if you have learned something durable, add a memory block:
-
-    \(MemoryStore.openTag)
-    One fact per line, written as a short statement.
-    \(MemoryStore.closeTag)
+    When you write a summary, put anything durable you have learned in its memory list, one short statement per fact.
 
     Worth remembering: standing commitments and their rhythms, how they work and when they are productive, recurring people and places, stated preferences about how they want to be spoken to, constraints like a commute or a standing conflict.
 
-    Never remember: individual tasks or events, anything about today specifically, anything already in your memory, or anything you inferred from a single occurrence. If a day gives you nothing durable, write no memory block at all — that is the normal case, and an empty block is worse than none.
-    """
-
-    /// Prefixed to each chat turn.
-    ///
-    /// Sent with every question rather than once at the start because the
-    /// session's standing instructions are the summary's, and those demand
-    /// JSON. Without this the model answers "what should I do first?" with a
-    /// `quickSummary` object. Repeating it per turn is what keeps the answer
-    /// in prose no matter how long the conversation runs.
-    static let chatInstructions = """
-    The user is now asking a follow-up question about the day you just summarized. Answer it directly, in plain prose — not JSON, and not the bulleted summary format you used above.
-
-    Keep it conversational and short: a sentence or two unless they have asked for something that genuinely needs more. Answer only from the information you were given about their day. If they ask something you do not have the information for, say so plainly rather than guessing.
-
-    If the question reveals something durable about them, record it with a memory block exactly as described in your instructions, after your answer.
+    Never remember: individual tasks or events, anything about today specifically, anything already in your memory, or anything you inferred from a single occurrence. If a day gives you nothing durable, leave the memory list empty — that is the normal case.
     """
 
     /// Instructions for the periodic consolidation pass over the memory file.

@@ -258,6 +258,16 @@ enum Theme {
 
     enum Palette {
         static let accent = Color.accentColor
+        /// The Today screen's page once the sheet is at the top (white in
+        /// light mode, black in dark), and a card on it (white in light
+        /// mode, raised grey in dark).
+        #if os(macOS)
+        static let page = Color(nsColor: .windowBackgroundColor)
+        static let card = Color(nsColor: .controlBackgroundColor)
+        #else
+        static let page = Color(uiColor: .systemBackground)
+        static let card = Color(uiColor: .secondarySystemGroupedBackground)
+        #endif
         static let overdue = Color.red
         static let started = Color.orange
         static let cancelled = Color.secondary

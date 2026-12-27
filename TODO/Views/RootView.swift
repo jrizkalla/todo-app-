@@ -145,6 +145,10 @@ struct RootView: View {
     /// changes.
     @State private var sidebarCover = SidebarCoverage()
 
+    /// Which tab was left and what was tapped to leave it, so the one opening
+    /// can animate in from there. See `TabTravel`.
+    @State private var tabTravel = TabTravel()
+
     /// Compact is where the Lists tab's sidebar is a screen of its own rather
     /// than a column beside the list — see `showsListsMenu`.
     #if os(iOS)
@@ -458,6 +462,7 @@ struct RootView: View {
                         )
                         .todoDetailDestination(selection: $selectedTodo)
                     }
+                    .tabArrival(.inbox, travel: tabTravel)
                 }
             }
 
@@ -478,27 +483,37 @@ struct RootView: View {
                         }
                     )
                 }
+                .environment(\.tabTravel, tabTravel)
+                .tabArrival(.today, travel: tabTravel)
             }
 
             Tab(AppTab.lists.title, systemImage: AppTab.lists.symbol, value: AppTab.lists) {
                 listsTab
+                    .tabArrival(.lists, travel: tabTravel)
             }
 
             Tab(AppTab.calendar.title, systemImage: AppTab.calendar.symbol, value: AppTab.calendar) {
                 calendarTab
+                    .tabArrival(.calendar, travel: tabTravel)
             }
         }
         #if os(iOS)
         // Calendar's Today, in the corner opposite the create button: back to
         // today at whichever level the tab is on.
         .overlay(alignment: .bottomLeading) {
-            if windowState.tab == .calendar && !multiSelect.isActive {
-                CalendarTodayButton {
-                    withAnimation(Theme.Animation.panel) { calendarNavigator.goToToday() }
+            ZStack {
+                if windowState.tab == .calendar && !multiSelect.isActive {
+                    CalendarTodayButton {
+                        withAnimation(Theme.Animation.panel) { calendarNavigator.goToToday() }
+                    }
+                    .padding(.bottom, Theme.Metrics.createButtonTabBarClearance)
+                    .transition(.scale(scale: 0.5, anchor: .bottomLeading).combined(with: .opacity))
                 }
-                .padding(.bottom, Theme.Metrics.createButtonTabBarClearance)
-                .transition(.scale(scale: 0.5, anchor: .bottomLeading).combined(with: .opacity))
             }
+            // Here and not on the whole tab view, where it also animated the
+            // first layout of the tab being opened: Today's headline flew in
+            // from the corner. The tabs animate themselves — see `TabTravel`.
+            .animation(Theme.Animation.panel, value: windowState.tab)
         }
         #endif
         .overlay { createScrim }
@@ -535,7 +550,6 @@ struct RootView: View {
             if !shows, createExpansion == .menu { createExpansion = .none }
         }
         .animation(Theme.Animation.panel, value: createExpansion)
-        .animation(Theme.Animation.panel, value: windowState.tab)
         .animation(Theme.Animation.panel, value: multiSelect.isActive)
         .task {
             guard !didRunLaunchTasks else { return }

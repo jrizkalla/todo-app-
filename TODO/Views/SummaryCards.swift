@@ -1,7 +1,8 @@
 import SwiftUI
 import SwiftData
+import UniformTypeIdentifiers
 
-/// Compact cards shown under the AI summary.
+/// Compact cards on the Today sheet.
 ///
 /// These are glances, not editors: the summary screen answers "what does today
 /// look like", and anything that needs changing is a tap away in the list or
@@ -9,28 +10,43 @@ import SwiftData
 /// than the full `TodoRow`, whose focus handling and inline editing would be
 /// dead weight here.
 ///
-/// The cards float on the summary's background image, so every one of them is
-/// a glass panel — text is never drawn straight onto the photo, where a light
-/// patch in the image would swallow it.
+/// Each is a card drawn like the to-do list: dark text, rows with their
+/// space's checkbox colour and the list's badge line. Its white follows the
+/// sheet's, nearly clear over the wallpaper and opaque at the top, where its
+/// shadows lift it off the white page. See `cardWhiteness`.
 
 // MARK: Shared chrome
 
-/// The glass container every summary card sits in.
-///
-/// `glassEffect` on iOS 26 and up; the material fallback below keeps earlier
-/// systems (and macOS builds without the API) looking like the same design
-/// rather than reverting to the flat gray box this replaced.
+/// The raised card every Today card sits in, with its titled header.
 struct SummaryCard<Content: View>: View {
     let title: String
     let symbol: String
     /// Set when tapping the card goes somewhere, which adds a chevron and the
     /// button treatment.
     var action: (() -> Void)?
+    /// Whether the card stretches over any height left to it. It is never
+    /// shorter than its content either way.
+    var fillsHeight = false
     @ViewBuilder var content: Content
+    /// Set when the card can be moved: holding its title lifts it.
+    @Environment(\.cardReorder) private var reorder
+    /// For the lifted copy, which is drawn on its own at the card's width.
+    @State private var width: CGFloat = 0
+    /// Told where this card is when it opens a tab, which grows out of it.
+    @Environment(\.tabTravel) private var tabTravel
+    @State private var place = CardPlace()
 
     var body: some View {
         if let action {
-            Button(action: action) { panel }
+            Button {
+                tabTravel?.open(from: place.frame)
+                action()
+            } label: {
+                panel
+            }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                    place.frame = $0
+                }
                 .buttonStyle(PressableCardStyle())
                 .accessibilityAddTraits(.isButton)
         } else {
@@ -39,30 +55,148 @@ struct SummaryCard<Content: View>: View {
     }
 
     private var panel: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Label(title, systemImage: symbol)
-                    .font(.subheadline.weight(.semibold))
+        card(
+            titleRow.modifier(TitleDrag(reorder: reorder) {
+                // The copy under the finger: the card's title on a card of
+                // its width. Not the whole card, which the system would
+                // shrink to the size of the title row it was lifted from.
+                titleRow
+                    .padding(16)
+                    .frame(width: width, alignment: .leading)
+                    .raisedCard()
+                    .environment(\.cardWhiteness, 1)
+            })
+        )
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    }
 
-                Spacer(minLength: 0)
-
-                if action != nil {
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .opacity(0.6)
-                }
-            }
-            .foregroundStyle(.white.opacity(0.85))
-
+    private func card<Title: View>(_ title: Title) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            title
             content
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .glassCard()
-        // The cards sit on a darkened image, so their contents are drawn light
-        // throughout rather than following the system's light/dark text color.
-        .foregroundStyle(.white)
-        .environment(\.colorScheme, .dark)
+        // Its full height even when offered less, so a long list makes the
+        // page scroll instead of squeezing its rows.
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(16)
+        .frame(
+            maxWidth: .infinity,
+            maxHeight: fillsHeight ? .infinity : nil,
+            alignment: .topLeading
+        )
+        .raisedCard()
+    }
+
+    private var titleRow: some View {
+        HStack(spacing: 7) {
+            Image(systemName: symbol)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.accentColor)
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+
+            Spacer(minLength: 0)
+
+            if action != nil {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        // The whole row lifts the card, not only the words in it.
+        .contentShape(Rectangle())
+    }
+}
+
+/// Where a card is on screen. In a box SwiftUI does not watch, since it
+/// changes on every frame of a scroll and only a tap reads it.
+private final class CardPlace {
+    var frame: CGRect = .zero
+}
+
+/// Which card this is and what to do when the user picks it up, handed to a
+/// `SummaryCard` by the sheet that arranges them.
+struct CardReorder {
+    let card: TodayCard
+    let begin: () -> Void
+}
+
+extension EnvironmentValues {
+    /// Set on a card the user can move by holding its title.
+    @Entry var cardReorder: CardReorder?
+}
+
+/// Holding the title row picks the card up, with the whole card as the copy
+/// under the finger.
+///
+/// The system's drag and drop rather than a hand-made gesture: it gives the
+/// hold, the lift and the haptic, and it works inside the sheet's scroll
+/// view without fighting it for the finger.
+private struct TitleDrag<Preview: View>: ViewModifier {
+    let reorder: CardReorder?
+    @ViewBuilder let preview: () -> Preview
+
+    func body(content: Content) -> some View {
+        if let reorder {
+            content.onDrag {
+                reorder.begin()
+                return TodayCardDrag.itemProvider(for: reorder.card)
+            } preview: {
+                preview()
+            }
+        } else {
+            content
+        }
+    }
+}
+
+/// What a moving card carries.
+enum TodayCardDrag {
+    /// The card's name, as plain text only this app can see: it means
+    /// nothing anywhere else, so another app must not be offered it.
+    static func itemProvider(for card: TodayCard) -> NSItemProvider {
+        let provider = NSItemProvider()
+        provider.registerDataRepresentation(for: .plainText, visibility: .ownProcess) { completion in
+            completion(Data(card.rawValue.utf8), nil)
+            return nil
+        }
+        return provider
+    }
+}
+
+/// Moves the card being dragged as it passes over another.
+///
+/// The cards rearrange while the finger moves, not when it lifts, so the
+/// user sees where the card will land; each move is saved as it happens.
+/// A card moves only once the finger is past the middle of the one it is
+/// over, in the direction it is heading. Otherwise a short card swapped
+/// with a tall one would leave the finger over the tall one again, and the
+/// two would trade places back and forth.
+struct TodayCardDrop: DropDelegate {
+    let target: TodayCard
+    /// The height of the target card.
+    let height: CGFloat
+    let order: [TodayCard]
+    @Binding var dragged: TodayCard?
+    let move: (TodayCard, TodayCard) -> Void
+
+    func validateDrop(info: DropInfo) -> Bool { dragged != nil }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        if let dragged, dragged != target,
+           let from = order.firstIndex(of: dragged),
+           let to = order.firstIndex(of: target) {
+            let pastMiddle = to > from
+                ? info.location.y > height / 2
+                : info.location.y < height / 2
+            if pastMiddle { move(dragged, target) }
+        }
+        return DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        dragged = nil
+        return true
     }
 }
 
@@ -80,6 +214,61 @@ struct PressableCardStyle: ButtonStyle {
             .scaleEffect(configuration.isPressed ? pressedScale : 1)
             .opacity(configuration.isPressed ? 0.9 : 1)
             .animation(Theme.Animation.quick, value: configuration.isPressed)
+    }
+}
+
+extension EnvironmentValues {
+    /// How opaque the Today cards' white is, from 0 (clear) to 1.
+    ///
+    /// Set by the Today sheet so its cards whiten along with it: nearly clear
+    /// over the wallpaper at rest, opaque white once the sheet is at the top.
+    /// Read only by the cards' surface, so a change redraws that alone and
+    /// not what is on the cards.
+    @Entry var cardWhiteness: Double = 1
+}
+
+extension View {
+    /// A white card lifted off whatever is behind it. See `RaisedCard`.
+    func raisedCard(cornerRadius: CGFloat = 22) -> some View {
+        modifier(RaisedCard(cornerRadius: cornerRadius))
+    }
+}
+
+/// A card's surface: white as opaque as `cardWhiteness`, raised by shadows.
+///
+/// Two shadows rather than one: a tight, darker one where the card meets the
+/// surface, and a wide, faint one below for the lift. One shadow has to choose
+/// between looking stuck down and looking blurry. Both follow the white, since
+/// a clear card has nothing to cast them; the edge does the work instead,
+/// crossing from a light glassy line at rest to a dark hairline on white.
+///
+/// The surface is the system's card color, so in dark mode it is the raised
+/// grey of a grouped list on the black page, with the text and badges on it
+/// in their dark-mode colors.
+private struct RaisedCard: ViewModifier {
+    let cornerRadius: CGFloat
+    @Environment(\.cardWhiteness) private var whiteness
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        content
+            .background {
+                ZStack {
+                    shape
+                        .fill(Theme.Palette.card.opacity(whiteness))
+                        .shadow(color: .black.opacity(0.10 * whiteness), radius: 20, y: 12)
+                    shape
+                        .fill(Theme.Palette.card.opacity(whiteness))
+                        .shadow(color: .black.opacity(0.07 * whiteness), radius: 2.5, y: 1.5)
+                }
+            }
+            .overlay {
+                ZStack {
+                    shape.strokeBorder(.white.opacity(0.45 * (1 - whiteness)), lineWidth: 1)
+                    shape.strokeBorder(Color.primary.opacity(0.06 * whiteness), lineWidth: 0.5)
+                }
+            }
+            .foregroundStyle(.primary)
     }
 }
 
@@ -121,7 +310,7 @@ struct WeatherSummaryCard: View {
             } else {
                 Text("Weather unavailable")
                     .font(.callout)
-                    .foregroundStyle(.white.opacity(0.7))
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -139,7 +328,7 @@ struct WeatherSummaryCard: View {
                     }
                 }
                 .font(.caption)
-                .foregroundStyle(.white.opacity(0.75))
+                .foregroundStyle(.secondary)
             }
 
             // The next few days, so "should I plan around the weather" is
@@ -149,10 +338,10 @@ struct WeatherSummaryCard: View {
                     VStack(spacing: 3) {
                         Text(day.label)
                             .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.7))
+                            .foregroundStyle(.secondary)
                         Image(systemName: day.symbol)
                             .font(.caption)
-                            .foregroundStyle(day.chance > 40 ? .white : .white.opacity(0.75))
+                            .foregroundStyle(day.chance > 40 ? Color.blue : .secondary)
                         Text(temperature(day.high))
                             .font(.caption2.weight(.medium))
                     }
@@ -204,19 +393,35 @@ struct WeatherSummaryCard: View {
 
 // MARK: Progress
 
-/// How much of today is done, as a ring of the day's tasks in their colors.
+extension Color {
+    /// Text drawn straight on the Today sheet rather than on a card: white
+    /// over the clear sheet at rest, near-black once the sheet is white,
+    /// crossing over as it whitens. In dark mode the page is black, so it
+    /// stays light the whole way.
+    static func sheetInk(_ whiteness: Double, in scheme: ColorScheme) -> Color {
+        Color(white: scheme == .dark ? 1 - 0.05 * whiteness : 1 - 0.92 * whiteness)
+    }
+}
+
+/// How much of today is done: a count over one thick glass bar, sitting on
+/// the sheet itself rather than in a card.
 ///
 /// Runs its own query rather than taking the summary's: the summary fetches
 /// only unresolved work, and a fraction built from a list with the finished
 /// work taken out can only ever read zero done. The query is the Today list's
 /// own, with completed work admitted, finished the same way the progress
-/// widget's is — so the card and the home screen ring count the same day.
-struct TodayProgressCard: View {
+/// widget's is — so the bar and the home screen ring count the same day.
+struct TodayProgressSection: View {
     @Query private var fetched: [Todo]
-    /// Tapping the card opens the Today list.
+    /// Tapping the bar opens the Today list.
     var onOpen: (() -> Void)?
+    @Environment(\.cardWhiteness) private var whiteness
+    @Environment(\.colorScheme) private var colorScheme
+    /// Whose color the bar wears. Kept rather than recomputed so a tie,
+    /// settled at random, stays settled until the leaders change.
+    @State private var tintSource: ColorSource?
 
-    /// `day` picks the Today the card measures. The caller passes the start of
+    /// `day` picks the Today the bar measures. The caller passes the start of
     /// the current day, so the query is rebuilt at midnight and not every time
     /// the clock ticks.
     init(day: Date, calendar: Calendar = .current, onOpen: (() -> Void)? = nil) {
@@ -232,55 +437,132 @@ struct TodayProgressCard: View {
     var body: some View {
         let segments = ProgressSegment.segments(for: todos)
         let done = segments.filter(\.isDone).count
+        let leaders = ProgressTint.leaders(
+            TodoQueries.progressCounted(todos)
+                .filter { $0.state.isResolved }
+                .compactMap(\.colorSource)
+        )
 
         // A day with nothing on it has no progress to measure. The schedule and
         // Any Time cards make the same call, and "All clear" covers the screen.
         if !segments.isEmpty {
-            SummaryCard(title: "Progress", symbol: "chart.pie", action: onOpen) {
-                HStack(spacing: 16) {
-                    TaskProgressRing(segments: segments, diameter: 72) {
-                        center(done: done, total: segments.count)
-                    }
-                    // The ring's stroke is centred on its frame, so half of it
-                    // sits outside; this keeps it off the card's edge.
-                    .padding(5)
-
-                    VStack(alignment: .leading, spacing: 2) {
+            Button { onOpen?() } label: {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .firstTextBaseline) {
                         Text("\(done) of \(segments.count) done")
-                            .font(.system(size: 24, weight: .medium, design: .rounded))
+                            .font(.headline)
+                            .contentTransition(.numericText())
+                        Spacer(minLength: 8)
                         Text(caption(done: done, total: segments.count))
-                            .font(.callout)
-                            .foregroundStyle(.white.opacity(0.75))
+                            .font(.subheadline)
+                            .opacity(0.7)
                     }
+                    .foregroundStyle(Color.sheetInk(whiteness, in: colorScheme))
+                    // Holds white letters off a bright wallpaper; gone by the
+                    // time they are dark on white.
+                    .shadow(color: .black.opacity(0.3 * (1 - whiteness)), radius: 6)
 
-                    Spacer(minLength: 0)
+                    GlassProgressBar(
+                        fraction: Double(done) / Double(segments.count),
+                        tint: tintSource.map { Color(hex: $0.hex) } ?? Theme.Palette.accent
+                    )
                 }
+                .padding(.horizontal, 4)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(PressableCardStyle())
+            .disabled(onOpen == nil)
             .animation(Theme.Animation.toggle, value: segments)
+            .animation(Theme.Animation.toggle, value: tintSource)
+            .onChange(of: leaders, initial: true) { _, leaders in
+                if let tintSource, leaders.contains(tintSource) { return }
+                tintSource = leaders.randomElement()
+            }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Today's progress")
             .accessibilityValue("\(done) of \(segments.count) done")
             .accessibilityAddTraits(onOpen == nil ? [] : .isButton)
-            .accessibilityAction { onOpen?() }
-        }
-    }
-
-    @ViewBuilder
-    private func center(done: Int, total: Int) -> some View {
-        if done == total {
-            // A finished day has earned something better than "100%".
-            Image(systemName: "checkmark")
-                .font(.system(size: 24, weight: .bold))
-        } else {
-            Text(Double(done) / Double(total), format: .percent.precision(.fractionLength(0)))
-                .font(.system(size: 17, weight: .semibold, design: .rounded))
-                .minimumScaleFactor(0.7)
-                .lineLimit(1)
         }
     }
 
     private func caption(done: Int, total: Int) -> String {
         done == total ? "Everything's done" : "\(total - done) to go"
+    }
+}
+
+/// A project or space a to-do takes its color from.
+struct ColorSource: Hashable {
+    var id: AnyHashable
+    var hex: String
+}
+
+extension Todo {
+    /// Where `resolvedColorHex` comes from, followed the same way: the
+    /// project itself, its parent project, or its space. Nil for a to-do in
+    /// the app's accent.
+    var colorSource: ColorSource? {
+        if isProject, let colorHex { return ColorSource(id: persistentModelID, hex: colorHex) }
+        if let parent, let hex = parent.colorHex { return ColorSource(id: parent.persistentModelID, hex: hex) }
+        if let space { return ColorSource(id: space.persistentModelID, hex: space.colorHex) }
+        return nil
+    }
+}
+
+/// The progress bar's color: the project or space with the most finished
+/// work today.
+enum ProgressTint {
+    /// The sources with the most finished to-dos, one entry per finished
+    /// to-do. Several when they tie, for the caller to choose between; empty
+    /// when nothing finished belongs to a project or space, which leaves the
+    /// bar in the accent.
+    static func leaders(_ finished: [ColorSource]) -> [ColorSource] {
+        var counts: [ColorSource: Int] = [:]
+        for source in finished { counts[source, default: 0] += 1 }
+        guard let most = counts.values.max() else { return [] }
+        return counts.filter { $0.value == most }.keys
+            // Dictionary order changes from run to run; a fixed order keeps
+            // `onChange` from seeing a new tie where there is none.
+            .sorted { ($0.hex, "\($0.id)") < ($1.hex, "\($1.id)") }
+    }
+}
+
+/// A thick capsule filled to `fraction` in one flat color.
+///
+/// Flat like the rest of the app: no glow, bevel or inset shadow. The track
+/// follows the sheet like the cards do: clear glass over the wallpaper at
+/// rest, a plain light grey once the sheet is white. The fill follows it
+/// too: white over the wallpaper, where the text beside it is white, and
+/// its full color by the time the sheet is. The color comes in late, on a
+/// cubic curve: still mostly white halfway up, most of it in the last
+/// stretch before the top. It is never less than a circle, so a day just started still shows a bead of progress
+/// rather than a sliver.
+struct GlassProgressBar: View {
+    var fraction: Double
+    var tint: Color = .accentColor
+    var height: CGFloat = 28
+    @Environment(\.cardWhiteness) private var whiteness
+
+    /// How much of `tint` the fill shows: an eighth of it halfway up, half
+    /// of it four fifths of the way.
+    private var colorAmount: Double { pow(whiteness, 3) }
+
+    var body: some View {
+        let track = Capsule()
+        track
+            .fill(.white.opacity(0.18 * (1 - whiteness)))
+            .overlay { track.fill(Color.primary.opacity(0.08 * whiteness)) }
+            .glassEffect(.clear, in: track)
+            .overlay(alignment: .leading) {
+                GeometryReader { geometry in
+                    let width = geometry.size.width
+                    let filled = fraction > 0 ? max(height, width * min(fraction, 1)) : 0
+                    Capsule()
+                        .fill(Color.white.mix(with: tint, by: colorAmount))
+                        .frame(width: filled)
+                        .opacity(fraction > 0 ? 1 : 0)
+                }
+            }
+            .frame(height: height)
     }
 }
 
@@ -360,7 +642,7 @@ struct InlineCalendarCard: View {
                     if window.isAhead, let first = window.blocks.map(\.start).min() {
                         Text("Next up · \(first.formatted(date: .omitted, time: .shortened))")
                             .font(.caption)
-                            .foregroundStyle(.white.opacity(0.7))
+                            .foregroundStyle(.secondary)
                     }
 
                     grid(window: window, now: now)
@@ -380,7 +662,7 @@ struct InlineCalendarCard: View {
                 ForEach(hours, id: \.self) { hour in
                     Text(hourLabel(hour))
                         .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.65))
+                        .foregroundStyle(.secondary)
                         .frame(height: hourHeight, alignment: .top)
                 }
             }
@@ -391,7 +673,7 @@ struct InlineCalendarCard: View {
                     VStack(spacing: 0) {
                         ForEach(hours, id: \.self) { _ in
                             Rectangle()
-                                .fill(.white.opacity(0.18))
+                                .fill(Color.primary.opacity(0.08))
                                 .frame(height: 0.5)
                                 .frame(height: hourHeight, alignment: .top)
                         }
@@ -583,11 +865,12 @@ struct InlineCalendarCard: View {
                 if height > 34 {
                     Text(start.formatted(date: .omitted, time: .shortened))
                         .font(.system(size: 9))
-                        .opacity(0.75)
+                        .foregroundStyle(.secondary)
                 }
             }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 5)
+            .foregroundStyle(.primary)
+            .padding(.leading, 7)
+            .padding(.trailing, 5)
             .padding(.vertical, 2)
             .frame(
                 width: max(columnWidth * slot.width - 2, 1),
@@ -595,10 +878,12 @@ struct InlineCalendarCard: View {
                 alignment: .topLeading
             )
             .background {
+                // The full calendar's look: a pale wash of the colour with a
+                // solid bar down the side.
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(color.opacity(0.55))
+                    .fill(color.opacity(0.14))
                     .overlay(alignment: .leading) {
-                        Rectangle().fill(color).frame(width: 2)
+                        Rectangle().fill(color).frame(width: 3)
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
             }
@@ -626,9 +911,12 @@ private extension Calendar {
 /// Interactive on purpose: ticking something off is the one action worth having
 /// here, and it is the same `TodoCheckbox` and `TodoStore.toggle` the real list
 /// uses, so behavior cannot drift.
+///
+/// Every row is shown, and the card takes whatever height the page has left:
+/// a short list still reaches the bottom of the screen, and a long one runs
+/// on past it for the page to scroll.
 struct TodoListCard: View {
     let todos: [Todo]
-    var limit: Int = 5
     /// Tapping the card opens the Today list.
     var onOpen: (() -> Void)?
 
@@ -644,34 +932,21 @@ struct TodoListCard: View {
     }
 
     /// Today's work with no time of day. See `TodoQueries.untimedToday`.
-    private var allItems: [Todo] {
-        TodoQueries.untimedToday(todos)
-    }
-
     private var items: [Todo] {
-        Array(allItems.prefix(limit))
-    }
-
-    private var remaining: Int {
-        max(allItems.count - limit, 0)
+        TodoQueries.untimedToday(todos)
     }
 
     @ViewBuilder
     var body: some View {
+        let items = items
         // An empty list means no card: "Nothing to do" on its own panel is a
         // whole card spent saying there is nothing to show. The summary drops it
         // and, if the schedule went too, says so once. See `AISummaryView`.
         if !items.isEmpty {
-            SummaryCard(title: "Any Time", symbol: "checklist", action: onOpen) {
+            SummaryCard(title: "Any Time", symbol: "checklist", action: onOpen, fillsHeight: true) {
                 VStack(alignment: .leading, spacing: scale.rowGap) {
                     ForEach(items) { todo in
                         row(for: todo)
-                    }
-
-                    if remaining > 0 {
-                        Text("+\(remaining) more")
-                            .font(scale.overflowFont)
-                            .foregroundStyle(.white.opacity(0.7))
                     }
                 }
             }
@@ -685,23 +960,33 @@ struct TodoListCard: View {
     /// Sizes and fonts for this surface. See `Theme.RowScale`.
     private let scale = Theme.RowScale.compact
 
+    /// The list's row, tightened: the checkbox in the to-do's colour, the
+    /// title, and the list's badge line under it.
     private func row(for todo: Todo) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: scale.horizontalSpacing) {
+        HStack(alignment: .top, spacing: scale.horizontalSpacing) {
             TodoCheckbox(
                 state: todo.state,
-                tint: .white,
+                tint: todo.color,
                 onToggle: { withAnimation(Theme.Animation.toggle) { _ = store.toggle(todo) } },
                 onSelect: { _ = store.setState(todo, to: $0) },
                 scale: scale
             )
-            .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 4 }
+            // Level with the title's first line.
+            .padding(.top, 1)
 
-            InlineMarkdownText(
-                markdown: todo.title.isEmpty ? "Untitled" : todo.title,
-                strikethrough: todo.state == .completed
-            )
-            .font(scale.titleFont)
-            .foregroundStyle(todo.state.isResolved ? .white.opacity(0.6) : .white)
+            VStack(alignment: .leading, spacing: Theme.Metrics.rowLineSpacing) {
+                InlineMarkdownText(
+                    markdown: todo.title.isEmpty ? "Untitled" : todo.title,
+                    strikethrough: todo.state == .completed,
+                    lineLimit: nil
+                )
+                .font(scale.titleFont)
+                .foregroundStyle(todo.state.isResolved ? .secondary : .primary)
+
+                // Every row here is today's, so the date would only repeat.
+                TodoStatusLine(todo: todo, showsSpace: true, showsAssignedDate: false)
+                    .font(.footnote)
+            }
 
             Spacer(minLength: 0)
         }
@@ -728,38 +1013,35 @@ struct AllClearCard: View {
 
             Text("Nothing scheduled, nothing waiting.")
                 .font(.callout)
-                .foregroundStyle(.white.opacity(0.75))
+                .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 22)
         .padding(.horizontal, 14)
-        .glassCard()
-        .foregroundStyle(.white)
-        .environment(\.colorScheme, .dark)
+        .raisedCard()
         .accessibilityElement(children: .combine)
         .accessibilityLabel("All clear. Nothing scheduled, nothing waiting.")
     }
 
     /// A checkmark inside two haloes.
     ///
-    /// Drawn from shapes rather than shipped as an asset so it picks up the
-    /// card's white-on-photo treatment automatically, and so it stays crisp at
+    /// Drawn from shapes rather than shipped as an asset so it stays crisp at
     /// any size. The haloes are what keep it from reading as one more checkbox
     /// on a screen already full of them.
     private var graphic: some View {
         ZStack {
             Circle()
-                .fill(.white.opacity(0.10))
+                .fill(Color.green.opacity(0.10))
                 .frame(width: 74, height: 74)
 
             Circle()
-                .stroke(.white.opacity(0.28), lineWidth: 1)
+                .stroke(Color.green.opacity(0.35), lineWidth: 1)
                 .frame(width: 56, height: 56)
 
             Image(systemName: "checkmark")
                 .font(.system(size: 26, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white.opacity(0.95))
+                .foregroundStyle(.green)
         }
         // Decorative: the text below already carries the meaning.
         .accessibilityHidden(true)
@@ -774,7 +1056,7 @@ struct AllClearCard: View {
         ScrollView {
             VStack(spacing: 14) {
                 WeatherSummaryCard(forecast: nil)
-                TodayProgressCard(day: Calendar.current.startOfDay(for: .now))
+                TodayProgressSection(day: Calendar.current.startOfDay(for: .now))
                 InlineCalendarCard(todos: [], events: [], defaultDuration: 15 * 60)
                 TodoListCard(todos: [])
                 AllClearCard()

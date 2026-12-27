@@ -11,9 +11,9 @@ import SwiftData
 
 /// Reads and writes the single `AppMemory` row.
 ///
-/// Wrapped in a store rather than queried inline because three different places
-/// need it — the summary, the chat, and Settings — and all three have to agree
-/// about the row being a singleton. Creating it lazily here is what makes that
+/// Wrapped in a store rather than queried inline because two different places
+/// need it — the summary and Settings — and both have to agree about the row
+/// being a singleton. Creating it lazily here is what makes that
 /// true: nothing else is allowed to insert one.
 @MainActor
 struct MemoryStore {
@@ -126,70 +126,5 @@ struct MemoryStore {
         } catch {
             AppLog.data.error("Memory save failed: \(error, privacy: .public)")
         }
-    }
-}
-
-// MARK: - Extraction
-
-extension MemoryStore {
-
-    /// The tag the model wraps each durable fact in.
-    ///
-    /// A tag rather than a JSON field because memory is emitted by both the
-    /// summary (which returns JSON) and the chat (which returns prose), and a
-    /// single marker means one parser serves both.
-    static let openTag = "<memory>"
-    static let closeTag = "</memory>"
-
-    /// Pull tagged facts out of a model response.
-    ///
-    /// Returns the facts and the text with the tags removed, because the user
-    /// must never see the bookkeeping: a chat reply ending in a stray
-    /// `<memory>` block would read as the assistant talking to itself.
-    static func extract(from response: String) -> (facts: [String], cleaned: String) {
-        guard response.contains(openTag) else { return ([], response) }
-
-        var facts: [String] = []
-        var cleaned = ""
-        var rest = Substring(response)
-
-        while let open = rest.range(of: openTag) {
-            cleaned += rest[rest.startIndex..<open.lowerBound]
-            let afterOpen = rest[open.upperBound...]
-
-            guard let close = afterOpen.range(of: closeTag) else {
-                // An unterminated tag: treat the remainder as the fact rather
-                // than leaking a half-open tag into what the user reads.
-                let fact = afterOpen.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !fact.isEmpty { facts.append(contentsOf: splitFacts(fact)) }
-                return (facts, cleaned.trimmingCharacters(in: .whitespacesAndNewlines))
-            }
-
-            let fact = afterOpen[afterOpen.startIndex..<close.lowerBound]
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !fact.isEmpty { facts.append(contentsOf: splitFacts(fact)) }
-            rest = afterOpen[close.upperBound...]
-        }
-
-        cleaned += rest
-        return (facts, cleaned.trimmingCharacters(in: .whitespacesAndNewlines))
-    }
-
-    /// One tag may hold several facts, one per line.
-    ///
-    /// Leading bullets are stripped: the model is asked for bare lines but
-    /// reliably reaches for "- " anyway, and a file of half-bulleted lines
-    /// breaks the de-duplication that keeps it from growing.
-    private static func splitFacts(_ block: String) -> [String] {
-        block.split(separator: "\n")
-            .map { line -> String in
-                var text = line.trimmingCharacters(in: .whitespaces)
-                for bullet in ["- ", "* ", "• "] where text.hasPrefix(bullet) {
-                    text = String(text.dropFirst(bullet.count))
-                    break
-                }
-                return text.trimmingCharacters(in: .whitespaces)
-            }
-            .filter { !$0.isEmpty }
     }
 }

@@ -56,6 +56,7 @@ struct TaskProgressRing<Label: View>: View {
     /// hues are discarded and only brightness survives.
     var monochrome = false
     @ViewBuilder var label: Label
+    @Environment(\.colorScheme) private var colorScheme
 
     /// Proportioned to the ring so it reads the same at every size rather than
     /// turning into a hairline when small and a band when large.
@@ -173,11 +174,14 @@ struct TaskProgressRing<Label: View>: View {
         segment.colorHex.map(Color.init(hex:)) ?? Theme.Palette.accent
     }
 
-    /// Mixed toward near-black rather than plain black, so the hue is dimmed
-    /// *and* desaturated: muted enough that finished work is the obvious
-    /// bright sweep, but still recognizably the same project.
+    /// Mixed toward the background rather than toward plain black or white,
+    /// so the hue is dimmed *and* desaturated: muted enough that finished
+    /// work is the obvious bright sweep, but still recognizably the same
+    /// project. On a light surface that is a pale tint; a dark one would read
+    /// as a heavy black ring there.
     private func muted(_ segment: ProgressSegment) -> Color {
-        bright(segment).mix(with: Color(white: 0.12), by: 0.7)
+        let ground = colorScheme == .dark ? Color(white: 0.12) : Color(white: 0.93)
+        return bright(segment).mix(with: ground, by: colorScheme == .dark ? 0.7 : 0.75)
     }
 
     private var neutralTrack: Color {

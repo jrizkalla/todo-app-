@@ -281,7 +281,7 @@ struct SummaryFingerprintTests {
         let all = SummaryPhase.allCases.map { AISummaryService.getInstructions(for: $0) }
         #expect(Set(all).count == SummaryPhase.allCases.count)
         for instructions in all {
-            #expect(instructions.contains("quickSummary"))
+            #expect(instructions.hasPrefix(AISummaryService.commonInstructions))
         }
     }
 

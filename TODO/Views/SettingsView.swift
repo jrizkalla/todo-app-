@@ -313,6 +313,12 @@ struct SettingsView: View {
             
             Section("Developer") {
                 Toggle("Debug mode", isOn: $settings.developerDebugMode)
+                Stepper(value: $settings.summaryHeadlineWords, in: 3...20) {
+                    LabeledContent(
+                        "Today headline words",
+                        value: "\(settings.summaryHeadlineWords)"
+                    )
+                }
             }
         }
         .formStyle(.grouped)

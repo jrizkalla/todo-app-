@@ -10,10 +10,12 @@ import MarkdownUI
 struct InlineMarkdownText: View {
     let markdown: String
     var strikethrough: Bool = false
+    /// Lines before the text is cut off; nil to wrap over as many as it needs.
+    var lineLimit: Int? = 1
 
     var body: some View {
         Text(attributed)
-            .lineLimit(1)
+            .lineLimit(lineLimit)
             .truncationMode(.tail)
     }
 

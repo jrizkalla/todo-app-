@@ -3,6 +3,14 @@
 <plist version="1.0">
 <dict>
 	<!--
+	  Lets animations the app drives itself, frame by frame, run at a
+	  ProMotion display's full 120 Hz rather than being held to 60. Without it
+	  the Today card's snap would step at half the rate of the scrolling that
+	  hands off to it. Ignored on displays without ProMotion.
+	-->
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
+	<!--
 	  Other words that find the app in Spotlight, on iOS and macOS alike, since
 	  "Kalends" does not say what it is. Spotlight shows the word that matched
 	  under the app's name. It re-reads the list some time after an install,

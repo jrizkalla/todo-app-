@@ -354,111 +354,6 @@ struct TodoRow : View {
         .opacity(isSelected ? 1 : 0)
     }
 
-    private struct Badge: Identifiable {
-        let id = UUID()
-        let text: String
-        let symbol: String
-        let color: Color
-    }
-
-    /// Only the fields that are actually set produce a badge, keeping rows
-    /// uncluttered.
-    private var badges: [Badge] {
-        var badges: [Badge] = []
-
-        // The recurring glyph goes first, before the dates it qualifies: this
-        // row's date is one occurrence of a series rather than a one-off, and
-        // reading "today" before learning that would be reading it wrong.
-        if todo.isRecurring {
-            badges.append(Badge(
-                text: "",
-                symbol: recurrenceSymbol,
-                color: todo.isDormantRecurrenceTemplate ? .orange : .secondary
-            ))
-        }
-        
-        if let date = todo.assignedDate ?? todo.dueDate, date < Date() && !Calendar.current.isDateInToday(date) && todo.state != .completed {
-            badges.append(.init(
-                text: "Overdue",
-                symbol: "exclamationmark.triangle",
-                color: .red
-            ))
-        }
-
-        if let assigned = todo.assignedDate {
-            badges.append(Badge(
-                text: ParsedSuggestion.describe(assigned, hasTime: todo.assignedHasTime),
-                symbol: "calendar",
-                color: .secondary
-            ))
-        } else if let week = todo.weekSchedule() {
-            // `else if` because the two are mutually exclusive by construction
-            // — see `Todo.scheduleForWeek`. Written as a branch rather than as
-            // a second `if` so that a row which somehow held both would show
-            // the more precise answer instead of contradicting itself.
-            badges.append(Badge(
-                text: week.label,
-                symbol: week.symbolName,
-                color: .secondary
-            ))
-        }
-
-        if let due = todo.dueDate {
-            badges.append(Badge(
-                text: ParsedSuggestion.describe(due, hasTime: todo.dueHasTime),
-                symbol: "target",
-                color: todo.isOverdue ? Theme.Palette.overdue : .secondary
-            ))
-        }
-
-        if let duration = todo.duration {
-            badges.append(Badge(
-                text: ParsedSuggestion.describe(duration: duration),
-                symbol: "clock",
-                color: .secondary
-            ))
-        }
-
-        if !todo.reminderList.isEmpty {
-            badges.append(Badge(
-                text: "\(todo.reminderList.count)",
-                symbol: "bell",
-                color: .secondary
-            ))
-        }
-
-        let subtasks = todo.subtaskList
-        if !subtasks.isEmpty {
-            let done = subtasks.filter { $0.state.isResolved }.count
-            badges.append(Badge(
-                text: "\(done)/\(subtasks.count)",
-                symbol: "checklist",
-                color: .secondary
-            ))
-        }
-
-        if showsSpace, let space = todo.space {
-            badges.append(Badge(text: space.name, symbol: space.symbolName, color: Color(hex: space.colorHex)))
-        }
-
-        return badges
-    }
-    
-    /// A paused series is drawn as a pause glyph rather than the cycling arrows.
-    ///
-    /// The distinction matters at a glance: the arrows say "this comes back",
-    /// and on a template that is exactly what is *not* happening right now.
-    private var recurrenceSymbol: String {
-        guard let rule = todo.effectiveRecurrenceRule else {
-            return "arrow.trianglehead.2.clockwise.rotate.90"
-        }
-        switch rule.status {
-        case .active: return "arrow.trianglehead.2.clockwise.rotate.90"
-        case .paused: return "pause.circle"
-        case .cancelled: return "xmark.circle"
-        }
-    }
-
     /// The clickable summary of the schedule, shown only while editing.
     ///
     /// Text rather than a full control, per the spec: it reads as a sentence
@@ -472,7 +367,7 @@ struct TodoRow : View {
                 onEditRecurrence?(todo)
             } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: recurrenceSymbol)
+                    Image(systemName: todo.recurrenceSymbolName)
                         .font(.caption2)
                     Text(rule.summary)
                         .font(.caption)
@@ -495,65 +390,11 @@ struct TodoRow : View {
         }
     }
 
-    /// The "this is a schedule, not a task" marker on a template drawing its
-    /// own row.
-    ///
-    /// The spec asks a series with no occurrence to be visibly not a real
-    /// to-do. Without this it is indistinguishable from an ordinary item, and
-    /// ticking its checkbox would look like completing work that was never
-    /// scheduled. Pairs with the dashed border, which carries the same fact at
-    /// a distance the caption cannot.
-    ///
-    /// A paused or cancelled series names its state, since that is *why* it has
-    /// no occurrence and it is the thing the user came to change. An active one
-    /// with nothing scheduled — a series past its end date — reads simply as a
-    /// schedule.
-    @ViewBuilder
-    private var templateMarker: some View {
-        if todo.standsInForItsSeries {
-            let tint: Color = todo.isDormantRecurrenceTemplate ? .orange : .secondary
-            Text(templateMarkerText)
-                .font(.caption2)
-                .fontWeight(.medium)
-                .foregroundStyle(tint)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background {
-                    Capsule().strokeBorder(tint.opacity(0.5), lineWidth: 1)
-                }
-        }
+    /// Dates, duration, reminders, subtasks and space, under the title.
+    private var statusLine: some View {
+        TodoStatusLine(todo: todo, showsSpace: showsSpace)
     }
 
-    private var templateMarkerText: String {
-        switch todo.effectiveRecurrenceRule?.status {
-        case .cancelled: "Cancelled series"
-        case .paused: "Paused series"
-        default: "Schedule"
-        }
-    }
-
-    @ViewBuilder
-    var statusLine: some View {
-        HStack {
-            templateMarker
-
-            ForEach(badges) { badge in
-                HStack(spacing: 3) {
-                    Image(systemName: badge.symbol)
-                        .foregroundStyle(badge.color.opacity(0.85))
-                        .font(.footnote)
-                    // A glyph-only badge — the recurring marker — carries no
-                    // text, and an empty `Text` would still claim spacing.
-                    if !badge.text.isEmpty {
-                        Text(badge.text)
-                            .foregroundStyle(Color.secondary)
-                            .font(.footnote)
-                    }
-                }
-            }
-        }
-        .padding([.top], 1)
-    }
 }
 
 
