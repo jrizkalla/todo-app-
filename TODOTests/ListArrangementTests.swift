@@ -273,12 +273,4 @@ struct ListArrangementTests {
         )
         #expect(sections.allSatisfy { $0.destination == nil })
     }
-
-    @Test func listNavigatorHandsOverARequestOnce() {
-        let navigator = ListNavigator()
-        let id = UUID()
-        navigator.open(.project(id))
-        #expect(navigator.take() == .project(id))
-        #expect(navigator.take() == nil)
-    }
 }

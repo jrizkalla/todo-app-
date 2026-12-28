@@ -18,7 +18,8 @@ struct GlanceEntry: TimelineEntry {
     let done: Int
     let total: Int
 
-    /// The next thing to do, or `nil` when the day holds nothing open.
+    /// The next thing to do, or `nil` when the Today list holds nothing open.
+    /// Can be work carried over from an earlier day, which the counts leave out.
     let next: TodoSnapshot?
 
     /// Whether the shared store could not be opened — the one failure the user
@@ -28,7 +29,7 @@ struct GlanceEntry: TimelineEntry {
     /// One arc per counted task, in its color, for the progress ring.
     var segments: [ProgressSegment] = []
 
-    /// Everything on the list is resolved. Distinct from an *empty* day: one
+    /// Everything planned for today is resolved. Distinct from an *empty* day: one
     /// has been finished, the other never had anything on it, and a ring that
     /// reads "full" is only earned by the first.
     var isComplete: Bool { total > 0 && done == total }
@@ -76,12 +77,11 @@ struct GlanceEntry: TimelineEntry {
 extension GlanceEntry {
     /// Read today's progress and next task out of the shared store.
     ///
-    /// Fetched with `includeResolved: true`, unlike the list widget: the whole
-    /// point here is the fraction, and a fetch that hides finished work can
-    /// only ever report zero done. `TodoQueries.widgetProgress` and
-    /// `widgetNextUp` then split that one list into the two numbers and the one
-    /// title, which is what keeps the denominator and the named task describing
-    /// the same day.
+    /// Two fetches, because the two facts cover different work. The count is
+    /// the day's own plan, from the same `TodoQueries.progressDescriptor` as
+    /// the bar in the app. The next task comes from the whole Today list, so
+    /// work carried over from earlier days is still offered once nothing of
+    /// today's is left to name.
     @MainActor
     static func load(now: Date = Date()) -> GlanceEntry {
         guard let container = try? ModelContainer.widgetContainer() else {
@@ -90,15 +90,13 @@ extension GlanceEntry {
             )
         }
 
-        let todos = TodoQueries.todos(
-            for: .today,
-            in: container.mainContext,
-            now: now,
-            includeResolved: true
+        let counted = TodoQueries.fetch(
+            TodoQueries.progressDescriptor(now: now), in: container.mainContext
         )
+        let progress = TodoQueries.widgetProgress(counted)
 
-        let progress = TodoQueries.widgetProgress(todos)
-        let next = TodoQueries.widgetNextUp(todos, now: now)
+        let open = TodoQueries.todos(for: .today, in: container.mainContext, now: now)
+        let next = TodoQueries.widgetNextUp(open, now: now)
 
         return GlanceEntry(
             date: now,
@@ -115,7 +113,7 @@ extension GlanceEntry {
                 )
             },
             isUnavailable: false,
-            segments: ProgressSegment.segments(for: todos)
+            segments: ProgressSegment.segments(for: counted)
         )
     }
 

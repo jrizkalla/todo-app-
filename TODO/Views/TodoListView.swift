@@ -1,15 +1,6 @@
 import SwiftUI
 import SwiftData
 
-/// A list's own calendar, pushed on top of it.
-///
-/// A wrapper rather than pushing the `ListDestination` directly: the list
-/// already navigates on to-dos, and a bare destination value would be
-/// indistinguishable from any other route carrying one.
-struct CalendarRoute: Hashable {
-    let destination: ListDestination
-}
-
 /// The main list pane for a sidebar destination.
 /// The list pane, wrapped so its query can be rebuilt.
 ///
@@ -39,6 +30,12 @@ struct TodoListView: View {
     /// screen — Cmd+N, Cmd+F — have to ask the second one. Defaults to `true`
     /// for the callers that only ever build a list when it is showing.
     var isShowing: Bool = true
+
+    /// Whether another list or calendar has been pushed on top of this one.
+    ///
+    /// Apart from `isShowing` because the user is coming back: the screen's
+    /// commands belong to whatever is on top, but nothing here is put away.
+    var isCovered: Bool = false
 
     /// The day this list is a page of, when it is one page of the Calendar
     /// tab's day pager. `nil` everywhere else, which changes nothing.
@@ -95,6 +92,7 @@ struct TodoListView: View {
             capturedTodo: capturedTodo,
             windowID: windowID,
             isShowing: isShowing,
+            isCovered: isCovered,
             calendarDay: calendarDay
         )
         .id(QueryIdentity(
@@ -173,7 +171,7 @@ private struct DestinationTodoList: View {
 
     @Environment(\.modelContext) private var context
     @Environment(AppSettings.self) private var settings
-    /// Takes the window to another list. Absent in previews, where headings
+    /// Opens another list, or this one's calendar, on top of this one. Absent in previews, where headings
     /// are plain text and a project row taps like any other.
     @Environment(ListNavigator.self) private var navigator: ListNavigator?
 
@@ -211,6 +209,9 @@ private struct DestinationTodoList: View {
     /// Whether this list is on screen; see `TodoListView.isShowing`.
     var isShowing: Bool = true
 
+    /// See `TodoListView.isCovered`.
+    var isCovered: Bool = false
+
     /// See `TodoListView.calendarDay`.
     var calendarDay: Date?
 
@@ -247,6 +248,7 @@ private struct DestinationTodoList: View {
         capturedTodo: Binding<CapturedTodo?>? = nil,
         windowID: UUID? = nil,
         isShowing: Bool = true,
+        isCovered: Bool = false,
         calendarDay: Date? = nil
     ) {
         self.destination = destination
@@ -260,6 +262,7 @@ private struct DestinationTodoList: View {
         self.capturedTodo = capturedTodo
         self.windowID = windowID
         self.isShowing = isShowing
+        self.isCovered = isCovered
         self.calendarDay = calendarDay
 
         _destinationTodos = Query(
@@ -333,18 +336,6 @@ private struct DestinationTodoList: View {
     @State private var eventsContentHeight: CGFloat = 0
     /// The height of the page the list fills, which caps the panel.
     @State private var listPageHeight: CGFloat = 0
-
-    /// Set while this list's calendar is pushed on top of it.
-    @State private var calendarRoute: CalendarRoute?
-
-    /// The to-do the pushed calendar is editing.
-    ///
-    /// Separate from `selectedTodo` because the two are presented differently:
-    /// a row picked in this list pushes a page, while a block picked on the
-    /// calendar opens a sheet over it. See `todoDetailSheet(selection:)` for
-    /// why the calendar cannot push — a second navigation destination for
-    /// `Todo` in one stack presents from the root and drops the calendar.
-    @State private var calendarSelectedTodo: Todo?
 
     /// Suggestion chips for whichever row's title has focus.
     @State private var suggestionModel = TitleSuggestionModel()
@@ -430,7 +421,7 @@ private struct DestinationTodoList: View {
             .modifiedBy { multiSelectHandling($0, rows: rows, order: order) }
     }
 
-    /// Answering the app-wide create button and Cmd+N, and the pushed calendar.
+    /// Answering the app-wide create button and Cmd+N, and the screen's title.
     private func creationHandling(_ content: some View) -> some View {
         content
             // The app-wide button asks; the list is what knows how to answer.
@@ -440,10 +431,10 @@ private struct DestinationTodoList: View {
             // what is still in the field.
             .onChange(of: createRequest?.wrappedValue) { _, _ in
                 guard !isSearching else { return }
-                // The list stays alive underneath its pushed calendar, so both
-                // would answer the one button and a single tap would create two
-                // to-dos. Whichever is on top is the one the user meant.
-                guard !isShowingCalendar else { return }
+                // The list stays alive underneath whatever is pushed over it, so
+                // both would answer the one button and a single tap would create
+                // two to-dos. Whichever is on top is the one the user meant.
+                guard !isCovered else { return }
                 createTodoInCurrentList()
             }
             // Cmd+N created the to-do already, in the Inbox; this list only has to
@@ -454,7 +445,7 @@ private struct DestinationTodoList: View {
             // The capture usually arrives together with the navigation that
             // shows this list, so the list may only now be coming on screen,
             // or only now be built at all.
-            .onChange(of: isShowing) { _, showing in
+            .onChange(of: isShowingList) { _, showing in
                 if showing { claimCapturedTodo() }
             }
             .onAppear { claimCapturedTodo() }
@@ -468,36 +459,6 @@ private struct DestinationTodoList: View {
                 #endif
             }
             .toolbar { if showsToolbar { toolbar } }
-            // Pushed rather than presented: it is the same list seen another way,
-            // so Back returns to the rows it was opened from.
-            //
-            // Not on a calendar page, which lives in a lazy pager — where
-            // SwiftUI ignores a navigation destination — and is a day list,
-            // which never offers a calendar of its own.
-            .applying(if: !isCalendarPage) {
-                $0.navigationDestination(item: $calendarRoute) { route in
-                    CalendarView(
-                        selectedTodo: $calendarSelectedTodo,
-                        destination: route.destination,
-                        createRequest: createRequest,
-                        onShowList: { calendarRoute = nil },
-                        windowID: windowID,
-                        // The list underneath this one stands down while it is
-                        // pushed — see `isShowingList` — so the calendar takes over
-                        // the screen's commands, but only while the tab holding
-                        // both is itself the one on screen.
-                        isShowing: isShowing
-                    )
-                    .todoDetailSheet(selection: $calendarSelectedTodo)
-                }
-            }
-            // Leaving the calendar takes its editor with it, so a sheet cannot
-            // outlive the screen that raised it.
-            .onChange(of: calendarRoute) { _, route in
-                if route == nil { calendarSelectedTodo = nil }
-            }
-            // A calendar opened from one list has no meaning in the next.
-            .onChange(of: destination) { _, _ in calendarRoute = nil }
     }
 
     /// Arrival and departure: what a list clears when it opens, closes, or is
@@ -1411,7 +1372,7 @@ private struct DestinationTodoList: View {
                     // Focus belongs to the calendar now; a caret left in a
                     // row's title would keep the keyboard up over the grid.
                     dropCaret()
-                    calendarRoute = CalendarRoute(destination: destination)
+                    navigator?.openCalendar(for: destination)
                 } label: {
                     Label("Calendar", systemImage: "calendar")
                 }
@@ -1437,17 +1398,15 @@ private struct DestinationTodoList: View {
     /// Take a to-do created elsewhere for this list, and put the caret in it.
     ///
     /// Only while the list is on screen: focusing a field in a tab nobody can
-    /// see does nothing, and the capture would be spent on it. Whatever stands
-    /// between the user and the row goes — a search that might not match a
-    /// blank title, and the list's pushed calendar.
+    /// see does nothing, and the capture would be spent on it. A search goes,
+    /// since it might not match a blank title.
     private func claimCapturedTodo() {
         guard let captured = capturedTodo?.wrappedValue,
               captured.destination == destination,
-              isShowing, !isCalendarPage
+              isShowingList, !isCalendarPage
         else { return }
         capturedTodo?.wrappedValue = nil
         searchText = ""
-        calendarRoute = nil
         beginDraft(captured.id)
     }
 
@@ -1596,9 +1555,11 @@ private struct DestinationTodoList: View {
         return { open(target) }
     }
 
-    /// Leave for another list, putting down whatever was in hand here.
+    /// Push another list, putting down whatever was in hand here.
     private func open(_ target: ListDestination) {
         endSelection()
+        // On a Mac a row's editor is a popover, which would be left hanging.
+        selectedTodo = nil
         navigator?.open(target)
     }
 
@@ -1822,9 +1783,8 @@ private struct DestinationTodoList: View {
     /// once visited — so without a gate all of them would respond to one
     /// keystroke at once.
     private var isKeyboardTarget: Bool {
-        // The pushed calendar answers the same commands and shares
-        // `selectedTodo` with this list, so the list stands down while it is on
-        // top rather than both acting on one keystroke.
+        // A list or calendar pushed over this one answers the same commands,
+        // so this one stands down rather than both acting on one keystroke.
         guard isShowingList else { return false }
         return !selection.ids.isEmpty || editingID != nil || selectedTodo != nil
     }
@@ -1836,10 +1796,10 @@ private struct DestinationTodoList: View {
     /// are pressed most often on a list just opened, before anything is
     /// selected. The two conditions are the same ones `isKeyboardTarget` needs
     /// before it can even ask about the cursor: this list's tab has to be the
-    /// one showing, and its pushed calendar — which answers the same commands
-    /// — must not be on top of it.
+    /// one showing, and nothing that answers the same commands may be on top of
+    /// it.
     private var isShowingList: Bool {
-        isShowing && !isShowingCalendar
+        isShowing && !isCovered
     }
 
     /// Move the selection, unless a text field wants the arrow key.
@@ -2086,6 +2046,8 @@ private struct DestinationTodoList: View {
             }
         }
 
+        ConvertToEventMenu(todo: todo, store: store, settings: settings)
+
         Menu("Move to Space") {
             Button("None") { store.move(todo, toSpace: nil) }
             ForEach(spaces) { space in
@@ -2133,7 +2095,8 @@ private struct DestinationTodoList: View {
         return DayEventsKey(
             day: calendarDay,
             showsEvents: settings.showCalendarEvents,
-            calendars: settings.visibleCalendars
+            calendars: settings.visibleCalendars,
+            revision: CalendarEventStore.shared.revision
         )
     }
 
@@ -2483,9 +2446,6 @@ private struct DestinationTodoList: View {
         }
     }
 
-    /// Whether the pushed calendar is the screen the user is looking at.
-    private var isShowingCalendar: Bool { calendarRoute != nil }
-
     /// Show the space badge on cross-cutting lists where items come from
     /// several places.
     private var showsSpaceBadge: Bool {
@@ -2633,6 +2593,7 @@ private struct DayEventsKey: Hashable {
     let day: Date
     let showsEvents: Bool
     let calendars: [String]?
+    let revision: Int
 }
 
 extension View {

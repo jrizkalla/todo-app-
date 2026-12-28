@@ -400,19 +400,21 @@ struct SetTodoDueDateIntent: AppIntent {
         }
 
         let sentence: String
-        if let dueDate {
+        // First, so an explicit clear wins over a date still filled in on the
+        // shortcut rather than setting the deadline it was asked to remove.
+        if clears {
+            IntentStore.store.update(live) {
+                $0.dueDate = nil
+                $0.dueHasTime = false
+            }
+            sentence = "Cleared the due date for “\(TodoEntity(live).spokenTitle)”."
+        } else if let dueDate {
             let hasTime = IntentDates.hasTime(dueDate, explicit: includesTime)
             IntentStore.store.update(live) {
                 $0.dueDate = IntentDates.normalized(dueDate, hasTime: hasTime)
                 $0.dueHasTime = hasTime
             }
             sentence = "“\(TodoEntity(live).spokenTitle)” is due \(IntentDates.spoken(dueDate, hasTime: hasTime))."
-        } else if clears {
-            IntentStore.store.update(live) {
-                $0.dueDate = nil
-                $0.dueHasTime = false
-            }
-            sentence = "Cleared the due date for “\(TodoEntity(live).spokenTitle)”."
         } else {
             throw $dueDate.needsValueError("When is it due?")
         }

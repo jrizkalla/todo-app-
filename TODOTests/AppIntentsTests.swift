@@ -284,6 +284,20 @@ struct AppIntentPerformTests {
         #expect(todo.weekSchedule() == .nextWeek)
     }
 
+    @Test func clearingTheDueDateWinsOverADateLeftFilledIn() async throws {
+        let todo = IntentStore.store.createTodo(title: "Renew passport", dueDate: Date())
+        defer { cleanUp([todo]) }
+
+        var intent = SetTodoDueDateIntent()
+        intent.todo = TodoEntity(todo)
+        intent.dueDate = Date()
+        intent.clears = true
+        _ = try await intent.perform()
+
+        #expect(todo.dueDate == nil)
+        #expect(!todo.dueHasTime)
+    }
+
     @Test func editingAppendsToNotes() async throws {
         let todo = IntentStore.store.createTodo(title: "Return shoes", notes: "Size 10")
         defer { cleanUp([todo]) }

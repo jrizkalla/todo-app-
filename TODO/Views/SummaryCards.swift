@@ -408,9 +408,9 @@ extension Color {
 ///
 /// Runs its own query rather than taking the summary's: the summary fetches
 /// only unresolved work, and a fraction built from a list with the finished
-/// work taken out can only ever read zero done. The query is the Today list's
-/// own, with completed work admitted, finished the same way the progress
-/// widget's is — so the bar and the home screen ring count the same day.
+/// work taken out can only ever read zero done. The query is
+/// `TodoQueries.progressDescriptor`, the one the progress widget uses, so the
+/// bar and the home screen ring count the same day.
 struct TodayProgressSection: View {
     @Query private var fetched: [Todo]
     /// Tapping the bar opens the Today list.
@@ -425,20 +425,16 @@ struct TodayProgressSection: View {
     /// the current day, so the query is rebuilt at midnight and not every time
     /// the clock ticks.
     init(day: Date, calendar: Calendar = .current, onOpen: (() -> Void)? = nil) {
-        _fetched = Query(
-            TodoQueries.todayDescriptor(calendar: calendar, now: day, includeResolved: true)
-        )
+        _fetched = Query(TodoQueries.progressDescriptor(calendar: calendar, now: day))
         self.onOpen = onOpen
     }
 
-    private var todos: [Todo] { TodoQueries.finish(fetched, for: .today) }
-
     @ViewBuilder
     var body: some View {
-        let segments = ProgressSegment.segments(for: todos)
+        let segments = ProgressSegment.segments(for: fetched)
         let done = segments.filter(\.isDone).count
         let leaders = ProgressTint.leaders(
-            TodoQueries.progressCounted(todos)
+            TodoQueries.progressCounted(fetched)
                 .filter { $0.state.isResolved }
                 .compactMap(\.colorSource)
         )
@@ -576,6 +572,9 @@ struct GlassProgressBar: View {
 /// ahead to the first stretch that has something in it, and when nothing is left
 /// today the card draws nothing at all and lets the summary drop it.
 ///
+/// A day still to come has no "next couple of hours", so for one the card draws
+/// everything timed on it, from the first thing to the last.
+///
 /// Untimed work is left out entirely — the Any Time card below is where that
 /// belongs — and what remains is the same block layout `CalendarView` draws,
 /// sharing `CalendarLayout` so overlapping work cascades here exactly as it does
@@ -640,7 +639,7 @@ struct InlineCalendarCard: View {
                     // one, so say which it is rather than making the user read
                     // the hour gutter to find out.
                     if window.isAhead, let first = window.blocks.map(\.start).min() {
-                        Text("Next up · \(first.formatted(date: .omitted, time: .shortened))")
+                        Text("\(window.isWholeDay ? "First up" : "Next up") · \(first.formatted(date: .omitted, time: .shortened))")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -735,9 +734,15 @@ struct InlineCalendarCard: View {
         /// something. The card uses this to label itself and to drop the "now"
         /// marker, which no longer falls inside the hours on screen.
         let isAhead: Bool
+        /// True for a day still to come, which is drawn from its first block to
+        /// its last rather than a couple of hours at a time.
+        let isWholeDay: Bool
 
         init(card: InlineCalendarCard, now: Date) {
             let calendar = card.calendar
+            let day = calendar.startOfDay(for: card.day)
+            let isWholeDay = day > now
+            self.isWholeDay = isWholeDay
             let live = calendar.startOfHour(for: now.addingTimeInterval(-card.lookbehind))
 
             // Every timed item on the day, not just the ones near now: an empty
@@ -760,11 +765,14 @@ struct InlineCalendarCard: View {
             }
 
             for event in card.events where !event.isAllDay {
+                // One running over midnight into a day to come is drawn from
+                // that day's start; the evening before is not on its grid.
+                let start = isWholeDay ? max(event.start, day) : event.start
                 all.append((
                     id: "event-\(event.id)",
                     title: event.title,
-                    start: event.start,
-                    duration: event.duration,
+                    start: start,
+                    duration: event.end.timeIntervalSince(start),
                     color: Color(hex: event.colorHex)
                 ))
             }
@@ -777,8 +785,11 @@ struct InlineCalendarCard: View {
                 return all.filter { $0.start < end && $0.start.addingTimeInterval($0.duration) > windowStart }
             }
 
-            var candidates = overlapping(live)
-            if candidates.isEmpty,
+            var candidates = isWholeDay ? all : overlapping(live)
+            if isWholeDay {
+                self.start = calendar.startOfHour(for: all.map(\.start).min() ?? day)
+                self.isAhead = true
+            } else if candidates.isEmpty,
                // Only work still ahead of us: something that ended this morning
                // is not "next up".
                let next = all
@@ -829,7 +840,7 @@ struct InlineCalendarCard: View {
                 .max() ?? minimumEnd
             let gridEnd = min(
                 max(minimumEnd, calendar.startOfHour(for: latest).addingTimeInterval(3600)),
-                calendar.startOfDay(for: now).addingTimeInterval(24 * 3600)
+                (isWholeDay ? day : calendar.startOfDay(for: now)).addingTimeInterval(24 * 3600)
             )
 
             let count = max(Int(gridEnd.timeIntervalSince(start) / 3600), 3)
@@ -902,7 +913,7 @@ private extension Calendar {
 
 // MARK: Any Time
 
-/// Today's unfinished work that has no time attached.
+/// A day's unfinished work that has no time attached.
 ///
 /// Timed work is the schedule card's job, so listing it again here would show
 /// the same to-do twice on one screen. What is left is precisely the work the
@@ -917,7 +928,8 @@ private extension Calendar {
 /// on past it for the page to scroll.
 struct TodoListCard: View {
     let todos: [Todo]
-    /// Tapping the card opens the Today list.
+    var day: SummaryDay = .today
+    /// Tapping the card opens the day's list.
     var onOpen: (() -> Void)?
 
     @Environment(\.modelContext) private var context
@@ -927,18 +939,21 @@ struct TodoListCard: View {
     /// Whether this card would draw anything, for callers deciding whether to
     /// place it at all. Same query the card itself runs, so a caller cannot end
     /// up disagreeing with the card about whether it is empty.
-    static func hasContent(todos: [Todo]) -> Bool {
-        !TodoQueries.untimedToday(todos).isEmpty
+    static func hasContent(todos: [Todo], day: SummaryDay = .today) -> Bool {
+        !items(todos, on: day).isEmpty
     }
 
-    /// Today's work with no time of day. See `TodoQueries.untimedToday`.
-    private var items: [Todo] {
-        TodoQueries.untimedToday(todos)
+    /// The day's work with no time of day. See `TodoQueries.untimedToday`.
+    private static func items(_ todos: [Todo], on day: SummaryDay) -> [Todo] {
+        switch day {
+        case .today: TodoQueries.untimedToday(todos)
+        case .tomorrow: TodoQueries.untimedTomorrow(todos)
+        }
     }
 
     @ViewBuilder
     var body: some View {
-        let items = items
+        let items = Self.items(todos, on: day)
         // An empty list means no card: "Nothing to do" on its own panel is a
         // whole card spent saying there is nothing to show. The summary drops it
         // and, if the schedule went too, says so once. See `AISummaryView`.
@@ -983,7 +998,7 @@ struct TodoListCard: View {
                 .font(scale.titleFont)
                 .foregroundStyle(todo.state.isResolved ? .secondary : .primary)
 
-                // Every row here is today's, so the date would only repeat.
+                // Every row here is the day's, so the date would only repeat.
                 TodoStatusLine(todo: todo, showsSpace: true, showsAssignedDate: false)
                     .font(.footnote)
             }
@@ -998,12 +1013,21 @@ struct TodoListCard: View {
 
 // MARK: All clear
 
-/// Shown in place of the schedule and Any Time cards when today holds neither.
+/// Shown in place of the schedule and Any Time cards when the day holds neither.
 ///
 /// One card rather than two empty ones: two panels each saying "nothing" reads
 /// as a broken screen, while a single deliberate one reads as an answer. It is
 /// not tappable — there is nothing on the other side of it.
 struct AllClearCard: View {
+    var day: SummaryDay = .today
+
+    private var message: String {
+        switch day {
+        case .today: "Nothing scheduled, nothing waiting."
+        case .tomorrow: "Nothing planned for tomorrow yet."
+        }
+    }
+
     var body: some View {
         VStack(spacing: 10) {
             graphic
@@ -1011,7 +1035,7 @@ struct AllClearCard: View {
             Text("All clear")
                 .font(.title3.weight(.semibold))
 
-            Text("Nothing scheduled, nothing waiting.")
+            Text(message)
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -1021,7 +1045,7 @@ struct AllClearCard: View {
         .padding(.horizontal, 14)
         .raisedCard()
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("All clear. Nothing scheduled, nothing waiting.")
+        .accessibilityLabel("All clear. \(message)")
     }
 
     /// A checkmark inside two haloes.

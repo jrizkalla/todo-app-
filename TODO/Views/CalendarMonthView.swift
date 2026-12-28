@@ -115,7 +115,8 @@ struct CalendarMonthView: View {
             start: range.start,
             end: range.end,
             showsEvents: settings.showCalendarEvents,
-            calendars: settings.visibleCalendars
+            calendars: settings.visibleCalendars,
+            revision: CalendarEventStore.shared.revision
         )) {
             await loadEvents(from: range.start, to: range.end)
         }
@@ -156,6 +157,7 @@ struct CalendarMonthView: View {
         let end: Date
         let showsEvents: Bool
         let calendars: [String]?
+        let revision: Int
     }
 }
 

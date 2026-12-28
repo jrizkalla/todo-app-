@@ -9,7 +9,8 @@ import EventKit
 /// building the feature is a matter of calling these methods from a UI action
 /// — the model-to-EventKit translation is already settled and unit-testable.
 ///
-/// Nothing here is wired to the UI yet.
+/// Nothing here is wired to the UI yet, apart from `markdown(for:)`. Turning a
+/// single to-do into an event is `CalendarConverter`'s job.
 @MainActor
 struct ExportService {
     private let eventStore: EKEventStore
@@ -52,35 +53,6 @@ struct ExportService {
         }
 
         return reminder
-    }
-
-    /// Build an `EKEvent` for a scheduled todo.
-    ///
-    /// Returns nil for a todo with no assigned date, which has no place on a
-    /// calendar.
-    func makeEvent(
-        from todo: Todo,
-        in calendar: EKCalendar,
-        defaultDuration: TimeInterval
-    ) -> EKEvent? {
-        guard let start = todo.assignedDate else { return nil }
-
-        let event = EKEvent(eventStore: eventStore)
-        event.calendar = calendar
-        event.title = todo.plainTitle
-        event.notes = todo.notes.isEmpty ? nil : todo.notes
-        event.startDate = start
-
-        // An untimed todo becomes an all-day event; a timed one uses its
-        // duration, falling back to the configured default.
-        if todo.assignedHasTime {
-            event.endDate = start.addingTimeInterval(todo.effectiveDuration(defaultDuration: defaultDuration))
-        } else {
-            event.isAllDay = true
-            event.endDate = start.addingTimeInterval(24 * 3600)
-        }
-
-        return event
     }
 
     private static func components(for date: Date, includeTime: Bool) -> DateComponents {

@@ -171,6 +171,102 @@ struct WidgetGlanceTests {
         #expect(progress.done == 0)
     }
 
+    // MARK: The Today widget's rows
+
+    private func widgetTitles(in context: ModelContext) throws -> Set<String> {
+        try context.save()
+        return Set(TodoQueries.widgetToday(in: context).map(\.title))
+    }
+
+    @Test func todayWidgetShowsTodayAndWhatIsDue() throws {
+        let context = try makeContext()
+        let yesterday = calendar.date(byAdding: .day, value: -1, to: today(at: 21))!
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: today(at: 9))!
+        _ = timed("Timed", at: today(at: 9), in: context)
+        _ = untimed("Untimed", in: context)
+        context.insert(Todo(title: "Due today", dueDate: calendar.startOfDay(for: Date())))
+        context.insert(Todo(title: "Overdue", dueDate: calendar.startOfDay(for: yesterday)))
+        context.insert(Todo(title: "Left from yesterday", assignedDate: calendar.startOfDay(for: yesterday)))
+        timed("Missed slot, due today", at: yesterday, in: context).dueDate = calendar.startOfDay(for: Date())
+        _ = timed("Missed slot", at: yesterday, in: context)
+        _ = timed("Tomorrow", at: tomorrow, in: context)
+
+        #expect(try widgetTitles(in: context) == [
+            "Timed", "Untimed", "Due today", "Overdue", "Left from yesterday",
+            "Missed slot, due today",
+        ])
+    }
+
+    /// A week plan is not today's work, during its week or once the rollover has
+    /// given it a slot on that week's last evening.
+    @Test func todayWidgetLeavesOutWeekPlans() throws {
+        let context = try makeContext()
+        context.insert(Todo(title: "This week", weekSchedule: .thisWeek))
+        let lastWeek = Todo(title: "Last week", weekSchedule: .thisWeek)
+        lastWeek.weekAnchor = calendar.date(byAdding: .day, value: -7, to: lastWeek.weekAnchor!)
+        context.insert(lastWeek)
+        try context.save()
+        WeekScheduleRollover.run(in: context)
+
+        #expect(lastWeek.assignedDate != nil)
+        #expect(try widgetTitles(in: context).isEmpty)
+    }
+
+    // MARK: What the day's progress is measured over
+
+    private func progressRows(in context: ModelContext) throws -> [Todo] {
+        try context.save()
+        return TodoQueries.fetch(TodoQueries.progressDescriptor(), in: context)
+    }
+
+    /// Work still open from earlier days is on the Today list but is not part of
+    /// today's plan. Counting it made a day of three to-dos read "0 of 26".
+    @Test func progressLeavesOutWorkCarriedOver() throws {
+        let context = try makeContext()
+        let yesterday = calendar.date(byAdding: .day, value: -1, to: today(at: 21))!
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: today(at: 9))!
+        _ = timed("Carried over", at: yesterday, in: context)
+        _ = timed("Tomorrow", at: tomorrow, in: context)
+        // Finished today, but planned for yesterday.
+        timed("Caught up", at: yesterday, in: context).setState(.completed)
+        _ = untimed("Open", in: context)
+        untimed("Done", in: context).setState(.completed)
+
+        let progress = TodoQueries.widgetProgress(try progressRows(in: context))
+
+        #expect(progress.done == 1)
+        #expect(progress.total == 2)
+    }
+
+    @Test func progressCountsWorkDueToday() throws {
+        let context = try makeContext()
+        context.insert(Todo(title: "Due", dueDate: calendar.startOfDay(for: Date())))
+
+        #expect(TodoQueries.widgetProgress(try progressRows(in: context)).total == 1)
+    }
+
+    /// A project due today is not counted, and must not hide its own to-dos.
+    @Test func progressCountsToDosInsideAProjectDueToday() throws {
+        let context = try makeContext()
+        let project = Todo(
+            title: "This week", dueDate: calendar.startOfDay(for: Date()), isProject: true
+        )
+        context.insert(project)
+        untimed("Run", in: context).parent = project
+        untimed("Stretch", in: context).parent = project
+
+        #expect(TodoQueries.widgetProgress(try progressRows(in: context)).total == 2)
+    }
+
+    /// A subtask is part of its to-do, so the pair counts once.
+    @Test func progressCountsASubtaskWithItsParent() throws {
+        let context = try makeContext()
+        let parent = untimed("Pack", in: context)
+        untimed("Socks", in: context).parent = parent
+
+        #expect(TodoQueries.widgetProgress(try progressRows(in: context)).total == 1)
+    }
+
     // MARK: Ring segments
 
     /// One segment per counted task, so the ring's arcs and the "3 of 5" beside

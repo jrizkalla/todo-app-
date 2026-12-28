@@ -1655,6 +1655,24 @@ enum TodoQueries {
             .filter { !$0.assignedHasTime }
     }
 
+    /// Tomorrow's work with no time of day: the Tomorrow page's Any Time card.
+    ///
+    /// Leaves out only what is timed *on* that day, which the schedule card
+    /// draws. Something timed for another day but due tomorrow is on neither
+    /// otherwise.
+    static func untimedTomorrow(
+        _ todos: [Todo],
+        calendar: Calendar = .current,
+        now: Date = Date()
+    ) -> [Todo] {
+        let today = calendar.startOfDay(for: now)
+        guard let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) else { return [] }
+        return day(todos, on: tomorrow, calendar: calendar).filter { todo in
+            guard todo.assignedHasTime, let assigned = todo.assignedDate else { return true }
+            return !calendar.isDate(assigned, inSameDayAs: tomorrow)
+        }
+    }
+
     /// Items landing in the current week, by the user's week-start preference.
     ///
     /// The in-memory twin of `thisWeekDescriptor`, unioning the same two
@@ -2028,6 +2046,31 @@ enum TodoQueries {
             .map(\.todo)
     }
 
+    /// The rows of the Today widget: the to-dos the Today screen's cards show.
+    ///
+    /// Narrower than the Today *list*, which reaches back over everything still
+    /// open. A slot on an earlier day has gone by, so it is on neither of the
+    /// screen's cards: not on today's schedule, and not untimed. Week plans end
+    /// up there in bulk, because `WeekScheduleRollover` gives each unfinished
+    /// one a slot on the last evening of its week, and they buried the day's own
+    /// work on the widget. Anything due today or earlier stays, whenever it was
+    /// scheduled for.
+    static func widgetToday(
+        in context: ModelContext,
+        calendar: Calendar = .current,
+        now: Date = Date()
+    ) -> [Todo] {
+        let startOfToday = calendar.startOfDay(for: now)
+        let endOfToday = startOfToday.addingTimeInterval(24 * 3600)
+        let rows = todos(for: .today, in: context, calendar: calendar, now: now)
+            .filter { todo in
+                if let due = todo.dueDate, due < endOfToday { return true }
+                guard todo.assignedHasTime, let slot = todo.assignedDate else { return true }
+                return slot >= startOfToday
+            }
+        return widgetOrdered(rows, now: now)
+    }
+
     /// The one to-do to name when there is room for exactly one.
     ///
     /// The medium progress widget and the lock screen's inline line both answer
@@ -2042,20 +2085,37 @@ enum TodoQueries {
     /// last there, so it is named only when nothing else remains — a to-do that
     /// has slipped is still the thing to do next when it is the only thing left.
     ///
-    /// Resolved work is dropped rather than assumed absent: the progress widget
-    /// fetches with `includeResolved: true` to count what is done, and must not
-    /// then offer a finished item as the next thing to do.
+    /// Resolved work is dropped rather than assumed absent, so a caller holding
+    /// finished rows is never offered one as the next thing to do.
     static func widgetNextUp(_ todos: [Todo], now: Date = Date()) -> Todo? {
         widgetOrdered(todos.filter { !$0.state.isResolved }, now: now).first
     }
 
+    /// The rows the day's progress is measured over: work scheduled or due
+    /// today, finished today or still open.
+    ///
+    /// Narrower than the Today list, which also carries everything still open
+    /// from earlier days. Counting that backlog made a day with three to-dos on
+    /// it read "0 of 26". Progress is about the day's own plan, so this leaves
+    /// carried-over work out whatever the "Show overdue" setting says.
+    ///
+    /// Every surface that prints the count fetches with this one descriptor and
+    /// passes the rows to `progressCounted`, directly or through
+    /// `widgetProgress` and `ProgressSegment.segments`, so they cannot disagree.
+    static func progressDescriptor(
+        calendar: Calendar = .current,
+        now: Date = Date()
+    ) -> FetchDescriptor<Todo> {
+        todayDescriptor(
+            calendar: calendar, now: now, includeResolved: true, includeOverdue: false
+        )
+    }
+
     /// How much of today is finished.
     ///
-    /// Counted over the same rows the Today list draws, so the denominator is
-    /// the day the user can actually see rather than every to-do the store
-    /// holds. Cancelled work counts as done: it is resolved and off the list,
-    /// and leaving it in the denominator would leave a day the user has
-    /// finished with stuck short of full.
+    /// Cancelled work counts as done: it is resolved and off the list, and
+    /// leaving it in the denominator would leave a day the user has finished
+    /// with stuck short of full.
     static func widgetProgress(_ todos: [Todo]) -> (done: Int, total: Int) {
         let counted = progressCounted(todos)
         return (counted.filter(\.state.isResolved).count, counted.count)
@@ -2065,8 +2125,13 @@ enum TodoQueries {
     ///
     /// Its own function so the progress ring's segments come from the same
     /// rule as the count printed beside them. See `ProgressSegment.segments`.
+    ///
+    /// Takes the rows as fetched, not passed through `finish`: that hides
+    /// anything whose parent is also present, so a project due today would take
+    /// its own to-dos out of the count with it. Dropping projects first leaves
+    /// only subtasks to fold into the to-do they belong to.
     static func progressCounted(_ todos: [Todo]) -> [Todo] {
-        todos.filter { !$0.isProject }
+        todos.filter { !$0.isProject }.filterCycles()
     }
 
     private static func sortByDateThenOrder(_ a: Todo, _ b: Todo) -> Bool {

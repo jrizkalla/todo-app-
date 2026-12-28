@@ -6,8 +6,8 @@ import SwiftUI
 /// a tint of the calendar's color, with that color as a bar down the leading
 /// edge. A day's events sit above its to-dos, and the to-dos are what the list
 /// is for — a full row an event, with its location and times, pushed them off
-/// the screen. The times stay in the accessibility label. Read-only, like
-/// events everywhere else in the app — there is nothing to tap.
+/// the screen. The times stay in the accessibility label. There is nothing to
+/// tap; a long press offers to make it a to-do, as events do everywhere else.
 struct CalendarEventRow: View {
     let event: CalendarEvent
 
@@ -32,6 +32,8 @@ struct CalendarEventRow: View {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(color.opacity(0.1))
         }
+        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .calendarEventMenu(for: event)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilityLabel)
     }

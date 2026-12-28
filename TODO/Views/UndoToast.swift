@@ -74,11 +74,44 @@ struct UndoToast: View {
 }
 
 extension View {
-    /// Float the undo offer above this view, clear of the tab bar.
+    /// Float the undo offer above this view, clear of the tab bar and of the
+    /// multi-select bar.
     func undoToast() -> some View {
-        overlay(alignment: .bottom) {
+        modifier(UndoToastPlacement())
+    }
+}
+
+/// Keeps the toast off every other control along the bottom edge.
+///
+/// Not only for looks: its Undo button takes any tap that lands on it, so when
+/// it covered the tab bar, clearing a deadline and then tapping a tab put the
+/// deadline straight back.
+private struct UndoToastPlacement: ViewModifier {
+    @State private var multiSelect = MultiSelectPresence.shared
+
+    /// How far the toast sits above whatever is under it.
+    private static let gap: CGFloat = 8
+
+    private var bottomClearance: CGFloat {
+        let base = Theme.Metrics.createButtonTabBarClearance + Self.gap
+        guard multiSelect.isActive else { return base }
+        return base + Theme.Metrics.panelInset + multiSelect.barHeight
+    }
+
+    /// Room for the create button, which shares the toast's height on screen
+    /// whenever the multi-select bar is down.
+    private var sideClearance: CGFloat {
+        multiSelect.isActive
+            ? Theme.Metrics.panelInset
+            : Theme.Metrics.createButtonInset + Theme.Metrics.createButtonSize + Self.gap
+    }
+
+    func body(content: Content) -> some View {
+        content.overlay(alignment: .bottom) {
             UndoToast()
-                .padding(.bottom, 8)
+                .padding(.horizontal, sideClearance)
+                .padding(.bottom, bottomClearance)
+                .animation(Theme.Animation.panel, value: bottomClearance)
                 // The toast is an offer, not a layer over the app: anywhere it
                 // is not drawn stays touchable, so the list underneath keeps
                 // taking taps while it is on screen.

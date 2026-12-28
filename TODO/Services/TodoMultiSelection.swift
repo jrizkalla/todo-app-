@@ -238,7 +238,7 @@ struct TodoMultiSelection: Equatable {
 /// Whether *some* list on screen has its selection bar up, for the parts of the app
 /// that are not the list.
 ///
-/// Only one thing reads it: the app-wide create button, which floats over the
+/// The app-wide create button reads it, since it floats over the
 /// bottom-right corner the action bar occupies and would otherwise cover the
 /// bar's own controls. The button lives in `RootView`, several layers above
 /// whichever list owns the selection, and there is no binding between them —
@@ -255,7 +255,16 @@ final class MultiSelectPresence {
 
     private(set) var isActive = false
 
+    /// How tall the action bar was last drawn, so the undo toast can sit above
+    /// it rather than over its buttons.
+    private(set) var barHeight: CGFloat = 0
+
     private init() {}
+
+    func setBarHeight(_ height: CGFloat) {
+        guard barHeight != height else { return }
+        barHeight = height
+    }
 
     /// Called by the list as its selection comes and goes.
     func setActive(_ active: Bool) {

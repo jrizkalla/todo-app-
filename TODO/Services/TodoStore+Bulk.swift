@@ -258,23 +258,7 @@ extension TodoStore {
         UndoStack.shared.record(
             UndoableAction(
                 name: bulkName("Delete", count: todos.count),
-                revert: { context in
-                    let store = TodoStore(context: context)
-                    // Parents first, so a subtask's `parentID` finds its parent
-                    // already back in the store rather than restoring an
-                    // orphan — then a second pass to re-link the rest.
-                    for snapshot in snapshots where snapshot.parentID == nil {
-                        snapshot.reinsert(into: context)
-                    }
-                    for snapshot in snapshots where snapshot.parentID != nil {
-                        snapshot.reinsert(into: context)
-                    }
-                    for snapshot in snapshots {
-                        guard let live = TodoQueries.todo(uuid: snapshot.uuid, in: context) else { continue }
-                        snapshot.apply(to: live, in: context)
-                    }
-                    store.save()
-                },
+                revert: { context in TodoStore(context: context).restore(snapshots) },
                 reapply: { context in
                     let store = TodoStore(context: context)
                     for uuid in rootIDs {

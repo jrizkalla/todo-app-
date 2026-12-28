@@ -156,7 +156,7 @@ private struct RangedCalendarView: View {
 
     @Environment(\.modelContext) private var context
     @Environment(AppSettings.self) private var settings
-    /// Takes the window to a project's list. Absent in previews.
+    /// Opens a project's list on top of the calendar. Absent in previews.
     @Environment(ListNavigator.self) private var navigator: ListNavigator?
 
     /// The dated, unresolved, Focus-visible work falling in the visible range.
@@ -1212,8 +1212,8 @@ private struct RangedCalendarView: View {
     ///
     /// Deliberately short, and deliberately not the list's menu: on a calendar
     /// the interesting verbs are about the *slot* — take it off the grid, put a
-    /// second one beside it, or get rid of it. Everything else about a to-do is
-    /// one tap away in the editor.
+    /// second one beside it, make it an event, or get rid of it. Everything
+    /// else about a to-do is one tap away in the editor.
     @ViewBuilder
     private func blockMenu(for todo: Todo) -> some View {
         Button {
@@ -1227,6 +1227,8 @@ private struct RangedCalendarView: View {
         } label: {
             Label("Duplicate", systemImage: "plus.square.on.square.dashed")
         }
+
+        ConvertToEventMenu(todo: todo, store: store, settings: settings)
 
         Divider()
 
@@ -1565,8 +1567,8 @@ private struct RangedCalendarView: View {
 
     /// Spans of the day already covered by a timed to-do.
     ///
-    /// System events are ignored: they are read-only here, so creating a to-do
-    /// alongside a meeting is a reasonable thing to want.
+    /// System events are ignored: they sit in front of the strips and take the
+    /// press themselves.
     private func occupiedRanges(on day: Date) -> [Range<Date>] {
         timedOn(day).compactMap { todo in
             guard let start = todo.assignedDate else { return nil }
@@ -2411,7 +2413,7 @@ private struct RangedCalendarView: View {
         let start = days.first ?? anchor
         let end = days.last ?? anchor
         let calendars = settings.visibleCalendars?.joined(separator: ",") ?? "default"
-        return "\(start.timeIntervalSince1970)-\(end.timeIntervalSince1970)-\(showsCalendarEvents)-\(calendars)"
+        return "\(start.timeIntervalSince1970)-\(end.timeIntervalSince1970)-\(showsCalendarEvents)-\(calendars)-\(eventStore.revision)"
     }
 
     private func reloadEvents() async {
@@ -2468,10 +2470,12 @@ private struct RangedCalendarView: View {
             .sorted { $0.start < $1.start }
     }
 
-    /// Read-only block for a system calendar event.
+    /// Block for a system calendar event.
     ///
-    /// Styled to read as "not a to-do": no checkbox, a dashed-free flat fill in
-    /// the source calendar's own color, and no tap target.
+    /// Styled to read as "not a to-do": no checkbox, and a dashed-free flat
+    /// fill in the source calendar's own color. It neither moves nor opens; a
+    /// long press has the menu that converts it, and a tap clears the
+    /// selection, as it does on the empty grid around it.
     private func eventBlock(
         for event: CalendarEvent,
         on day: Date,
@@ -2507,9 +2511,16 @@ private struct RangedCalendarView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
         }
         .frame(width: max(columnWidth * slot.width - 2, 1), alignment: .topLeading)
+        .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+        .onTapGesture {
+            draft = nil
+            cursor.select(nil)
+        }
+        // Ahead of the offset, so the menu lifts the block from where it is
+        // drawn rather than from the top of the day.
+        .calendarEventMenu(for: event)
         .offset(x: columnWidth * slot.offset, y: minutes / 60 * hourHeight)
         .zIndex(Double(slot.depth))
-        .allowsHitTesting(false)
         .accessibilityLabel("Calendar event: \(event.title)")
     }
 
@@ -2526,6 +2537,8 @@ private struct RangedCalendarView: View {
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
                     .fill(color.opacity(0.13))
             }
+            .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .calendarEventMenu(for: event)
     }
 
     // MARK: Dates

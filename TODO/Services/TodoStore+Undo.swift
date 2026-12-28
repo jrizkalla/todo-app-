@@ -50,6 +50,14 @@ extension TodoStore {
         let recurrenceRule: RecurrenceRule?
         let recurrenceNextDate: Date?
         let recurrenceTemplateID: UUID?
+        /// Where the to-do came from and when. Only `reinsert` uses these: no
+        /// action changes them, but a deleted row takes them with it, and a
+        /// row that forgot its reminder would be imported a second time.
+        let createdAt: Date
+        let importedFromReminders: Bool
+        let sourceReminderID: String?
+        /// Reminders deleted along with the to-do. Also only for `reinsert`.
+        let reminders: [ReminderSnapshot]
 
         @MainActor
         init(_ todo: Todo) {
@@ -73,6 +81,10 @@ extension TodoStore {
             recurrenceRule = todo.recurrenceRule
             recurrenceNextDate = todo.recurrenceNextDate
             recurrenceTemplateID = todo.recurrenceTemplate?.uuid
+            createdAt = todo.createdAt
+            importedFromReminders = todo.importedFromReminders
+            sourceReminderID = todo.sourceReminderID
+            reminders = todo.reminderList.map(ReminderSnapshot.init)
         }
 
         /// Write these fields back onto a live to-do.
@@ -121,10 +133,80 @@ extension TodoStore {
         func reinsert(into context: ModelContext) -> Todo {
             let todo = Todo()
             todo.uuid = uuid
+            todo.createdAt = createdAt
+            todo.importedFromReminders = importedFromReminders
+            todo.sourceReminderID = sourceReminderID
             context.insert(todo)
             apply(to: todo, in: context)
+            for reminder in reminders { reminder.reinsert(on: todo, in: context) }
             return todo
         }
+    }
+
+    /// A reminder as it was before its to-do was deleted.
+    struct ReminderSnapshot {
+        let uuid: UUID
+        let kind: ReminderKind
+        let fireDate: Date?
+        let latitude: Double?
+        let longitude: Double?
+        let radius: Double
+        let placeName: String?
+        let trigger: LocationTrigger
+        let isActive: Bool
+        let createdAt: Date
+
+        @MainActor
+        init(_ reminder: Reminder) {
+            uuid = reminder.uuid
+            kind = reminder.kind
+            fireDate = reminder.fireDate
+            latitude = reminder.latitude
+            longitude = reminder.longitude
+            radius = reminder.radius
+            placeName = reminder.placeName
+            trigger = reminder.trigger
+            isActive = reminder.isActive
+            createdAt = reminder.createdAt
+        }
+
+        @MainActor
+        func reinsert(on todo: Todo, in context: ModelContext) {
+            let reminder = Reminder(
+                kind: kind,
+                fireDate: fireDate,
+                latitude: latitude,
+                longitude: longitude,
+                radius: radius,
+                placeName: placeName,
+                trigger: trigger,
+                todo: todo
+            )
+            // The identifier its notification is scheduled under.
+            reminder.uuid = uuid
+            reminder.isActive = isActive
+            reminder.createdAt = createdAt
+            context.insert(reminder)
+        }
+    }
+
+    /// Put back to-dos that were deleted together.
+    ///
+    /// Parents first, so a subtask's `parentID` finds its parent already back
+    /// in the store rather than restoring an orphan, then a second pass to
+    /// re-link any child restored before its own parent.
+    func restore(_ snapshots: [TodoSnapshot]) {
+        for snapshot in snapshots where snapshot.parentID == nil {
+            snapshot.reinsert(into: context)
+        }
+        for snapshot in snapshots where snapshot.parentID != nil {
+            snapshot.reinsert(into: context)
+        }
+        for snapshot in snapshots {
+            guard let live = TodoQueries.todo(uuid: snapshot.uuid, in: context) else { continue }
+            snapshot.apply(to: live, in: context)
+        }
+        save()
     }
 
     // MARK: Recording

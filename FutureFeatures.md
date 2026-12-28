@@ -72,20 +72,21 @@ hand.
 
 Reading calendar events is already implemented — see
 `Services/CalendarEventStore.swift`, which the calendar view uses to show the
-user's events alongside to-dos. That path is strictly read-only.
+user's events alongside to-dos. Converting a to-do to an event, or an event to
+a to-do, is implemented too: `Services/CalendarConverter.swift`, reached from
+the context menus of both.
 
-Writing is what remains. `Services/ExportService.swift` holds the mapping,
-unwired to any UI:
+Export proper, which leaves the to-do in place, is what remains.
+`Services/ExportService.swift` holds the mapping, unwired to any UI:
 
 - `makeReminder(from:in:)` — `Todo` → `EKReminder`, carrying dates and alarms.
-- `makeEvent(from:in:defaultDuration:)` — `Todo` → `EKEvent`, using the todo's
-  duration or the configured default, all-day when the todo has no time.
+- For events, `CalendarConverter.draft(from:...)` and
+  `CalendarEventStore.createEvent` already do the work.
 - `markdown(for:)` — nested checklist text for manual export.
 
-Both EventKit paths need write access; the import flow already requests
-`requestFullAccessToReminders`, and calendar export would add the matching
-calendar request. `NSCalendarsFullAccessUsageDescription` is already in
-`Info.plist`.
+Both EventKit paths need write access, which the import flow
+(`requestFullAccessToReminders`) and the calendar view
+(`requestFullAccessToEvents`) already request.
 
 ## iCloud sync — currently off
 

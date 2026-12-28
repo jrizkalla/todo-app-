@@ -160,9 +160,14 @@ struct RootView: View {
     /// already in front is answered at once.
     @State private var intentNavigator = IntentNavigator.shared
 
-    /// A heading or a project tapped somewhere in this window, asking for its
-    /// list. See `ListNavigator`.
-    @State private var listNavigator = ListNavigator()
+    /// What is pushed on top of each tab. See `ListNavigator`.
+    @State private var listNavigators = Dictionary(
+        uniqueKeysWithValues: AppTab.allCases.map { ($0, ListNavigator()) }
+    )
+
+    private func listNavigator(for tab: AppTab) -> ListNavigator {
+        listNavigators[tab]!
+    }
 
     @State private var didRunLaunchTasks = false
     @State private var importer = RemindersImporter.shared
@@ -209,6 +214,7 @@ struct RootView: View {
             // raised it has usually just taken a row off the screen the user was
             // looking at, so it cannot belong to the list that lost it.
             .undoToast()
+            .calendarWriteErrorAlert()
             // Cmd+N on the Today tab, which draws no list of its own to answer
             // it. Every other tab has a surface that creates into itself — see
             // `AppCommands` — and answers the command directly.
@@ -231,13 +237,10 @@ struct RootView: View {
                 guard pending != nil else { return }
                 claimIntentNavigation()
             }
-            .environment(listNavigator)
-            .onChange(of: listNavigator.pending) { _, _ in
-                guard let destination = listNavigator.take() else { return }
-                // Closed first: a detail page left open in the Lists tab would
-                // cover the list being asked for.
-                selectedTodo = nil
-                show(destination)
+            // Choosing another list in the sidebar replaces the whole column,
+            // including anything opened from the list before it.
+            .onChange(of: windowState.list) { _, _ in
+                listNavigator(for: .lists).popToRoot()
             }
     }
 
@@ -261,11 +264,14 @@ struct RootView: View {
         }
     }
 
-    /// Put `destination` on screen in this window, wherever it is reachable.
+    /// Put `destination` on screen in this window, wherever it is reachable,
+    /// closing anything pushed on top of it there.
     private func show(_ destination: ListDestination) {
         if destination == .inbox, showsInboxTab {
+            listNavigator(for: .inbox).popToRoot()
             windowState.tab = .inbox
         } else {
+            listNavigator(for: .lists).popToRoot()
             windowState.list = destination
             windowState.tab = .lists
         }
@@ -319,10 +325,24 @@ struct RootView: View {
     /// A detail page open over the list is closed, since the row it would
     /// cover is the point.
     private func reveal(_ id: UUID, in destination: ListDestination) {
+        let tab = windowState.tab
+        let wasCovered = selectedTodo != nil || !listNavigator(for: tab).path.isEmpty
         selectedTodo = nil
         createExpansion = .none
         show(destination)
-        capturedTodo = CapturedTodo(id: id, destination: destination)
+
+        let captured = CapturedTodo(id: id, destination: destination)
+        guard wasCovered, windowState.tab == tab else {
+            capturedTodo = captured
+            return
+        }
+        // Whatever covered the list is still sliding away. A keyboard raised
+        // during the slide is one the list never makes room for, and the new
+        // row ends up behind it.
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(550))
+            capturedTodo = captured
+        }
     }
 
     // MARK: The create button
@@ -354,6 +374,12 @@ struct RootView: View {
     /// `nil`, the Inbox, wherever no list is in front: a to-do's page, the
     /// Today summary, and the calendar zoomed out past a single day.
     private var listOnScreen: ListDestination? {
+        // Whatever is pushed over the tab is what is in front.
+        switch listNavigator(for: windowState.tab).path.last?.screen {
+        case .list(let destination), .calendar(let destination): return destination
+        case .todo: return nil
+        case nil: break
+        }
         if selectedTodo != nil, windowState.tab == .inbox || windowState.tab == .lists { return nil }
         switch windowState.tab {
         case .inbox:
@@ -451,14 +477,19 @@ struct RootView: View {
         TabView(selection: tab) {
             if showsInboxTab {
                 Tab(AppTab.inbox.title, systemImage: AppTab.inbox.symbol, value: AppTab.inbox) {
-                    NavigationStack {
+                    ListStack(
+                        navigator: listNavigator(for: .inbox),
+                        windowID: windowState.id,
+                        isShowing: windowState.tab == .inbox
+                    ) {
                         TodoListView(
                             destination: .inbox,
                             selectedTodo: $selectedTodo,
                             createRequest: createCount(for: .inbox),
                             capturedTodo: $capturedTodo,
                             windowID: windowState.id,
-                            isShowing: windowState.tab == .inbox
+                            isShowing: windowState.tab == .inbox,
+                            isCovered: listNavigator(for: .inbox).topList != nil
                         )
                         .todoDetailDestination(selection: $selectedTodo)
                     }
@@ -469,17 +500,17 @@ struct RootView: View {
             Tab(AppTab.today.title, systemImage: AppTab.today.symbol, value: AppTab.today) {
                 NavigationStack {
                     AISummaryView(
-                        onOpenSchedule: {
-                            calendarAnchor = Date()
+                        onOpenSchedule: { day in
+                            let date = day.start(calendar: settings.calendar)
+                            calendarAnchor = date
                             calendarScale = .day
                             // The schedule is the day's grid, so that is what
                             // opens, whichever level the tab was left on.
-                            calendarNavigator.show(day: Date(), mode: .calendar)
+                            calendarNavigator.show(day: date, mode: .calendar)
                             windowState.tab = .calendar
                         },
-                        onOpenAnyTime: {
-                            windowState.list = .today
-                            windowState.tab = .lists
+                        onOpenList: { day in
+                            show(day.list)
                         }
                     )
                 }
@@ -502,7 +533,7 @@ struct RootView: View {
         // today at whichever level the tab is on.
         .overlay(alignment: .bottomLeading) {
             ZStack {
-                if windowState.tab == .calendar && !multiSelect.isActive {
+                if windowState.tab == .calendar && !isCalendarCovered && !multiSelect.isActive {
                     CalendarTodayButton {
                         withAnimation(Theme.Animation.panel) { calendarNavigator.goToToday() }
                     }
@@ -514,6 +545,7 @@ struct RootView: View {
             // first layout of the tab being opened: Today's headline flew in
             // from the corner. The tabs animate themselves — see `TabTravel`.
             .animation(Theme.Animation.panel, value: windowState.tab)
+            .animation(Theme.Animation.panel, value: isCalendarCovered)
         }
         #endif
         .overlay { createScrim }
@@ -607,18 +639,25 @@ struct RootView: View {
         }
     }
 
+    /// Whether a project opened from the calendar is on top of it.
+    private var isCalendarCovered: Bool { listNavigator(for: .calendar).topList != nil }
+
     /// Calendar: year, month and day on iOS, zoomed between like Calendar's;
     /// the day and week grid everywhere else.
     @ViewBuilder
     private var calendarTab: some View {
-        NavigationStack {
+        ListStack(
+            navigator: listNavigator(for: .calendar),
+            windowID: windowState.id,
+            isShowing: windowState.tab == .calendar
+        ) {
             #if os(iOS)
             CalendarTabView(
                 navigator: calendarNavigator,
                 selectedTodo: $calendarSelectedTodo,
                 createRequest: createCount(for: .calendar),
                 windowID: windowState.id,
-                isShowing: windowState.tab == .calendar
+                isShowing: windowState.tab == .calendar && !isCalendarCovered
             )
             // A sheet over the calendar rather than a pushed page, so it
             // swipes down to dismiss and the day stays where it was behind it
@@ -633,7 +672,7 @@ struct RootView: View {
                 scaleBinding: $calendarScale,
                 createRequest: createCount(for: .calendar),
                 windowID: windowState.id,
-                isShowing: windowState.tab == .calendar
+                isShowing: windowState.tab == .calendar && !isCalendarCovered
             )
             .todoDetailSheet(selection: $calendarSelectedTodo)
             #endif
@@ -675,7 +714,11 @@ struct RootView: View {
                     min: 200, ideal: Theme.Metrics.sidebarWidth, max: 320
                 )
         } detail: {
-            NavigationStack {
+            ListStack(
+                navigator: listNavigator(for: .lists),
+                windowID: windowState.id,
+                isShowing: windowState.tab == .lists
+            ) {
                 TodoListView(
                     destination: windowState.list ?? .today,
                     selectedTodo: $selectedTodo,
@@ -684,7 +727,8 @@ struct RootView: View {
                     // `DestinationTodoList.claimCapturedTodo`.
                     capturedTodo: $capturedTodo,
                     windowID: windowState.id,
-                    isShowing: windowState.tab == .lists
+                    isShowing: windowState.tab == .lists,
+                    isCovered: listNavigator(for: .lists).topList != nil
                 )
                 .frame(maxWidth: .infinity)
                 .todoDetailDestination(selection: $selectedTodo)

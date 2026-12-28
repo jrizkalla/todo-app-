@@ -223,6 +223,9 @@ extension View {
         overlay(alignment: .bottom) {
             if isPresented {
                 bar()
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        MultiSelectPresence.shared.setBarHeight(height)
+                    }
                     .padding(.horizontal, Theme.Metrics.panelInset)
                     .padding(.bottom, Theme.Metrics.panelInset)
                     .transition(.move(edge: .bottom).combined(with: .opacity))

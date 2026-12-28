@@ -717,25 +717,7 @@ struct TodoStore {
         UndoStack.shared.record(
             UndoableAction(
                 name: "Delete",
-                revert: { context in
-                    let store = TodoStore(context: context)
-                    // Parents first, so a subtask's `parentID` finds its parent
-                    // already back in the store rather than restoring an
-                    // orphan.
-                    for snapshot in snapshots where snapshot.parentID == nil {
-                        snapshot.reinsert(into: context)
-                    }
-                    for snapshot in snapshots where snapshot.parentID != nil {
-                        snapshot.reinsert(into: context)
-                    }
-                    // A second pass to re-link: a child restored before its
-                    // parent in the pass above would have found nothing.
-                    for snapshot in snapshots {
-                        guard let live = TodoQueries.todo(uuid: snapshot.uuid, in: context) else { continue }
-                        snapshot.apply(to: live, in: context)
-                    }
-                    store.save()
-                },
+                revert: { context in TodoStore(context: context).restore(snapshots) },
                 reapply: { context in
                     let store = TodoStore(context: context)
                     guard let live = TodoQueries.todo(uuid: snapshots[0].uuid, in: context) else { return }
@@ -793,10 +775,11 @@ struct TodoStore {
     /// app down mid-edit.
     func save() {
         guard context.hasChanges else { return }
-        let dirtyTodos = (context.insertedModelsArray + context.changedModelsArray + context.deletedModelsArray).compactMap {
-            $0 as? Todo
-        }
-        let touchesToday = TodoQueries.today(dirtyTodos, includeResolved: true).count > 0
+        // Any to-do, not only ones on today's list: these hold their new values
+        // already, so one just moved off today would not look like today's, and
+        // the widget would go on showing it.
+        let touchesTodos = (context.insertedModelsArray + context.changedModelsArray + context.deletedModelsArray)
+            .contains { $0 is Todo }
         do {
             try context.save()
         } catch {
@@ -805,7 +788,7 @@ struct TodoStore {
         }
         // After the save, not before: the widget reads the file, and a reload
         // that wins the race would redraw the day as it was.
-        if touchesToday {
+        if touchesTodos {
             WidgetCenter.shared.reloadAllTimelines()
         }
     }

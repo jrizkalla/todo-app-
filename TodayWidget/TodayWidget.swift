@@ -5,10 +5,9 @@ import WidgetKit
 
 /// Home screen widget listing today's unfinished work.
 ///
-/// Shows the whole Today list, timed work included — unlike the summary's "Any
-/// Time" card, which sits next to a schedule grid that already draws the timed
-/// items. On the home screen there is no such neighbor, so leaving timed work
-/// out would just hide part of the day.
+/// Shows what the Today screen's schedule and "Any Time" cards show between
+/// them, in one list: today's work, timed or not, and anything due or overdue.
+/// See `TodoQueries.widgetToday`.
 ///
 /// Reads the app's SwiftData store directly out of the shared app group rather
 /// than caching a snapshot in `UserDefaults`, so the widget can never show a
@@ -106,7 +105,7 @@ struct TodayTimelineProvider: TimelineProvider {
     @MainActor
     private func nextRankBoundary(after now: Date) -> Date? {
         guard let container = try? ModelContainer.widgetContainer() else { return nil }
-        let today = TodoQueries.todos(for: .today, in: container.mainContext)
+        let today = TodoQueries.widgetToday(in: container.mainContext, now: now)
 
         return today
             .compactMap { todo -> [Date]? in
@@ -124,12 +123,9 @@ struct TodayTimelineProvider: TimelineProvider {
 
     /// Read today's unfinished work from the shared store.
     ///
-    /// The full Today list, timed items included — `TodoQueries.today` is the
-    /// same rule the app's Today destination uses, so the widget and the list it
-    /// stands in for can never disagree about what counts as today.
-    ///
-    /// The *order* is the widget's own: timed work by the clock, then untimed
-    /// work, with already-passed slots last. See `TodoQueries.widgetOrdered`.
+    /// The rows come from `TodoQueries.widgetToday`. The *order* is the widget's
+    /// own: timed work by the clock, then untimed work, with already-passed
+    /// slots last. See `TodoQueries.widgetOrdered`.
     @MainActor
     private func loadEntry(now: Date = Date()) -> TodayEntry {
         guard let container = try? ModelContainer.widgetContainer() else {
@@ -139,10 +135,9 @@ struct TodayTimelineProvider: TimelineProvider {
         // Filtered by SQLite rather than by pulling the whole store across and
         // narrowing it here — a widget has a hard memory budget, and faulting in
         // every to-do ever written to read the top few is what exceeds it.
-        let fetched = TodoQueries.todos(for: .today, in: container.mainContext)
-        // Reordered before the cut, not after: the widget only shows a few
-        // rows, so the ranking has to decide *which* ones survive `prefix`.
-        let today = TodoQueries.widgetOrdered(fetched, now: now)
+        // Ordered before the cut, not after: the widget only shows a few rows,
+        // so the ranking has to decide *which* ones survive `prefix`.
+        let today = TodoQueries.widgetToday(in: container.mainContext, now: now)
 
         let snapshots = today.prefix(Self.maxItems).map { todo in
             TodoSnapshot(

@@ -17,21 +17,45 @@ struct CalendarEvent: Identifiable, Equatable, Sendable {
     /// The owning calendar's color, so events look like they do in Calendar.app.
     let colorHex: String
     let location: String?
+    /// How to find the event again to convert it. Nil for one never saved.
+    var key: EventKey?
+    /// Whether it can become a to-do.
+    var convertibility: EventConvertibility = .readOnlyCalendar
 
     var duration: TimeInterval { end.timeIntervalSince(start) }
 }
 
 /// Reads events from the system calendars.
 ///
-/// Read-only by design: the app shows the user's existing schedule alongside
-/// to-dos, but never writes to their calendars. Writing is left to the
-/// not-yet-wired `ExportService`.
+/// The app shows the user's existing schedule alongside to-dos, and leaves it
+/// alone except where the user converts one to the other. Those writes are in
+/// `CalendarEventStore+Writing.swift`.
 @MainActor
 @Observable
 final class CalendarEventStore {
-    static let shared = CalendarEventStore()
+    static let shared: CalendarEventStore = {
+        let store = CalendarEventStore()
+        store.watchCalendars()
+        return store
+    }()
 
-    private let eventStore = EKEventStore()
+    let eventStore = EKEventStore()
+
+    /// Counts the app's own calendar writes. Views that load events put it in
+    /// their reload key, so a converted event appears or goes without the user
+    /// having to leave the page and come back.
+    private(set) var revision = 0
+
+    /// Calendars an event can be added to, kept ready for the menus that list
+    /// them. Empty without access.
+    private(set) var writableCalendars: [CalendarChoice] = []
+
+    /// Why the last calendar write failed, until the user has read it.
+    var writeError: String?
+
+    /// Events undo has remade, by the key they had before. See `currentKey`.
+    @ObservationIgnored private var replacements: [EventKey: EventKey] = [:]
+    @ObservationIgnored private var calendarWatcher: Task<Void, Never>?
 
     /// Events for the currently displayed range.
     private(set) var events: [CalendarEvent] = []
@@ -48,11 +72,48 @@ final class CalendarEventStore {
     func requestAccess() async -> Bool {
         defer { didCheckAccess = true }
         do {
-            return try await eventStore.requestFullAccessToEvents()
+            let granted = try await eventStore.requestFullAccessToEvents()
+            if granted { await refreshWritableCalendars() }
+            return granted
         } catch {
             AppLog.calendar.error("Calendar access failed: \(error, privacy: .public)")
             return false
         }
+    }
+
+    /// Keep `writableCalendars` current as calendars are added and removed.
+    private func watchCalendars() {
+        calendarWatcher = Task { [weak self] in
+            await self?.refreshWritableCalendars()
+            let changes = NotificationCenter.default.notifications(named: .EKEventStoreChanged)
+            for await _ in changes.map({ _ in () }) {
+                await self?.refreshWritableCalendars()
+            }
+        }
+    }
+
+    private func refreshWritableCalendars() async {
+        let calendars = hasAccess ? await Self.fetchWritableCalendars() : []
+        // Any change to any event lands here, and assigning an equal list
+        // would still redraw everything reading it.
+        if calendars != writableCalendars { writableCalendars = calendars }
+    }
+
+    /// Record that the app changed the calendars, and what replaced what.
+    func noteWrite(replacing old: EventKey? = nil, with new: EventKey? = nil) {
+        if let old, let new { replacements[currentKey(for: old)] = new }
+        revision += 1
+    }
+
+    /// The key an event goes by now.
+    ///
+    /// Undo cannot restore an event, only make another like it, and the new one
+    /// has its own identifier. Older entries in the undo history were recorded
+    /// against the original and still have to find it.
+    func currentKey(for key: EventKey) -> EventKey {
+        var current = key
+        while let next = replacements[current], next != current { current = next }
+        return current
     }
 
     /// Calendars the user can choose between in settings.
@@ -168,7 +229,9 @@ final class CalendarEventStore {
             isAllDay: event.isAllDay,
             calendarTitle: event.calendar.title,
             colorHex: hexString(from: event.calendar.cgColor),
-            location: event.location
+            location: event.location,
+            key: event.eventIdentifier.map { EventKey(identifier: $0, start: event.startDate) },
+            convertibility: convertibility(of: event)
         )
     }
 
