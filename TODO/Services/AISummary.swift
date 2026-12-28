@@ -156,7 +156,7 @@ final class AISummaryService: ObservableObject {
                 remembering: isRemembering
             ) + Self.headlineInstructions(words: headlineWords),
             user: SummaryFingerprint.user(userInfo) + SummaryFingerprint.memory(memory),
-            weather: SummaryFingerprint.weather(weather),
+            weather: SummaryFingerprint.weather(weather, now: now),
             todos: SummaryFingerprint.todos(reminders) + SummaryFingerprint.tomorrow(tomorrow),
             events: SummaryFingerprint.events(events)
         )
@@ -177,7 +177,7 @@ final class AISummaryService: ObservableObject {
             }
 
             if let weather {
-                weather
+                weather.promptLines(now: now).joined(separator: "\n")
             }
             if let reminders {
                 reminders
@@ -204,10 +204,8 @@ final class AISummaryService: ObservableObject {
 
         let now = Date()
         let events = await upcomingEvents(now: now)
-        let instructions = Self.getInstructions(
-            for: phase(now: now, events: events),
-            remembering: isRemembering
-        )
+        let phase = phase(now: now, events: events)
+        let instructions = Self.getInstructions(for: phase, remembering: isRemembering)
         let prompt = dayPrompt(now: now, events: events)
 
         // Built from the same values the prompt just consumed rather than by
@@ -218,7 +216,7 @@ final class AISummaryService: ObservableObject {
         let fingerprint = SummaryFingerprint(
             instructions: instructions + Self.headlineInstructions(words: headlineWords),
             user: SummaryFingerprint.user(userInfo) + SummaryFingerprint.memory(memory),
-            weather: SummaryFingerprint.weather(weather),
+            weather: SummaryFingerprint.weather(weather, now: now),
             todos: SummaryFingerprint.todos(reminders) + SummaryFingerprint.tomorrow(tomorrow),
             events: SummaryFingerprint.events(events)
         )
@@ -237,7 +235,7 @@ final class AISummaryService: ObservableObject {
                 ? try content.value([String].self, forProperty: "memory")
                 : []
             let summary = AISummary(
-                quickSummary: await headline(now: now, bullets: bullets),
+                quickSummary: await headline(now: now, phase: phase, bullets: bullets),
                 detailedSummary: bullets
             )
             return (summary, fingerprint, facts)
@@ -256,9 +254,15 @@ final class AISummaryService: ObservableObject {
     ///
     /// - Returns: `nil` when no attempt lands, and the screen then says the
     ///   greeting and status itself.
-    private func headline(now: Date, bullets: [String]) async -> String? {
+    private func headline(now: Date, phase: SummaryPhase, bullets: [String]) async -> String? {
         let prompt = Self.headlinePrompt(
-            name: userInfo.name, now: now, bullets: bullets, words: headlineWords
+            name: userInfo.name,
+            now: now,
+            bullets: bullets,
+            // The day the headline is about, and only that one: given both,
+            // the model mixes them up.
+            weather: weather?.promptLine(for: phase == .night ? .tomorrow : .today, now: now),
+            words: headlineWords
         )
         for _ in 1...Self.headlineAttempts {
             do {
@@ -301,20 +305,27 @@ final class AISummaryService: ObservableObject {
         It replaces both a greeting and a line saying where the day stands, so it does both in one short \
         sentence: greet them for the time of day (good morning, good afternoon or good evening, by name if \
         you know it), then name the one thing to focus on next, or, once the day is done, what tomorrow \
-        holds. When there are few words to spend, drop the detail before you drop the greeting. Write one \
+        holds. Mention the weather only when it would change their plans, such as rain, snow, a storm, or \
+        great heat or cold. When there are few words to spend, drop the detail before you drop the greeting. Write one \
         natural sentence with normal punctuation, not a list, and leave out the date and the time. It must \
         be exactly \(words) words. Plain text only: no markdown, no emoji, no quotation marks.
         """
     }
 
-    /// What the headline is written from: who, when, and the summary's
-    /// bullets, which already say what matters about the day.
-    static func headlinePrompt(name: String?, now: Date, bullets: [String], words: Int) -> String {
+    /// What the headline is written from: who, when, the weather, and the
+    /// summary's bullets, which already say what matters about the day.
+    ///
+    /// The weather is given again though the bullets were written with it: they
+    /// often leave it out, and then the headline could never mention the storm.
+    static func headlinePrompt(
+        name: String?, now: Date, bullets: [String], weather: String? = nil, words: Int
+    ) -> String {
         let who = name.map { "The user's name is \($0)." } ?? "You do not know the user's name."
         let when = now.formatted(.dateTime.weekday(.wide).hour().minute())
         let day = bullets.map { "- \($0)" }.joined(separator: "\n")
+        let sky = weather.map { "\n\($0)." } ?? ""
         return """
-        \(who) It is \(when).
+        \(who) It is \(when).\(sky)
         Their day, as you summarized it:
         \(day)
 
@@ -342,7 +353,7 @@ final class AISummaryService: ObservableObject {
     /// The model writes to this shape directly, so its output always parses.
     /// Built at run time rather than declared with `@Generable` because the
     /// memory list is only there when memory is on. The headline is written
-    /// separately: see `headline(now:bullets:)`.
+    /// separately: see `headline(now:phase:bullets:)`.
     ///
     /// Neither shape constrains the headline's length. A pattern guide could
     /// hold it to a range as it is written, but the on-device model rejects
@@ -463,10 +474,12 @@ extension AISummaryService {
     - A list of todo items due today
     - A list of calendar events scheduled for today
     - A list of todo items scheduled for tomorrow
-    - The weather forecast
+    - The weather for today and tomorrow
     - Other user information
 
     Write as if you are speaking to the user directly, in the second person. Keep it short: at most four bullets, one sentence each. Do not repeat the raw list back to them — they can already see it. Never invent tasks, events, times, or weather that are not in the provided information.
+
+    Bring up the weather when it bears on their plans or on what to wear or carry: rain, snow, strong wind, a high UV index, or real heat or cold. Leave it out when it is unremarkable.
 
     """
 
@@ -495,7 +508,7 @@ extension AISummaryService {
 
     Name those remaining items specifically so they know exactly what is left to close out the day. Then give a high-level look at tomorrow — the shape of it rather than a full rundown: how busy it is, the first thing on it, and anything they would want to prepare for tonight.
 
-    Keep the tomorrow part brief. It is a heads-up, not a second summary. If nothing is scheduled for tomorrow, say the day is clear rather than padding it out.
+    Keep the tomorrow part brief. It is a heads-up, not a second summary. If nothing is scheduled for tomorrow, say nothing is planned rather than padding it out.
     """
 
     static let nightInstructions = """
@@ -503,7 +516,7 @@ extension AISummaryService {
 
     Acknowledge that the day is done, briefly and without overdoing the praise. Then talk about tomorrow: how busy it looks, the first thing on the calendar and when it starts, anything worth preparing tonight, and the weather if it will affect them.
 
-    If tomorrow is clear as well, say so and leave it there rather than manufacturing things for them to think about.
+    If nothing is planned for tomorrow either, say so and leave it there rather than manufacturing things for them to think about.
     """
 
     /// Appended to every set of instructions when memory is on.

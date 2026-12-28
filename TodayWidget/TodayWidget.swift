@@ -21,6 +21,8 @@ struct TodayWidget: Widget {
         StaticConfiguration(kind: Self.kind, provider: TodayTimelineProvider()) { entry in
             TodayWidgetView(entry: entry)
                 .containerBackground(.fill.tertiary, for: .widget)
+                // Anywhere but a row, a checkbox or the +.
+                .widgetURL(AppURL.today())
         }
         .configurationDisplayName("Today")
         .description("Everything on today's list, including timed work.")
@@ -278,7 +280,8 @@ struct TodayWidgetView: View {
     }
 }
 
-/// One row: a tappable checkbox and the title.
+/// One row: a tappable checkbox and the title, which opens the app on the
+/// to-do.
 ///
 /// The checkbox is a `Button` wrapping an `AppIntent`, which is what lets it
 /// complete the to-do in place instead of launching the app. It draws
@@ -304,21 +307,30 @@ private struct TodayWidgetRow: View {
             // the title's optical baseline rather than its text box.
             .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 4 }
 
-            Text(item.title)
-                .font(scale.titleFont)
-                .lineLimit(1)
+            Link(destination: AppURL.today(todo: item.id)) {
+                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                    Text(item.title)
+                        .font(scale.titleFont)
+                        .lineLimit(1)
 
-            if showsTime, let time = item.time {
-                Spacer(minLength: 4)
-                Text(time)
-                    .font(scale.metadataFont)
-                    .foregroundStyle(.secondary)
-                    // A time is short and fixed-width; the title is neither. Let
-                    // the title take the truncation so the time never arrives
-                    // half-drawn ("9:3…"), which would read as a wrong time
-                    // rather than a shortened one.
-                    .layoutPriority(1)
+                    // The whole width of the row, not only the words.
+                    Spacer(minLength: 4)
+
+                    if showsTime, let time = item.time {
+                        Text(time)
+                            .font(scale.metadataFont)
+                            .foregroundStyle(.secondary)
+                            // A time is short and fixed-width; the title is
+                            // neither. Let the title take the truncation so the
+                            // time never arrives half-drawn ("9:3…"), which
+                            // would read as a wrong time rather than a
+                            // shortened one.
+                            .layoutPriority(1)
+                    }
+                }
+                .contentShape(Rectangle())
             }
+            .foregroundStyle(.primary)
         }
     }
 

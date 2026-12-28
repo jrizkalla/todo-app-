@@ -2636,69 +2636,6 @@ private struct BlockDragModifier: ViewModifier {
     }
 }
 
-/// A long press that turns into a drag, built on UIKit's own recognizer.
-///
-/// SwiftUI's `LongPressGesture().sequenced(before: DragGesture())` takes the
-/// touch away from the enclosing scroll views the moment it lands, even
-/// attached simultaneously, so a swipe that began on a block neither scrolled
-/// the day nor paged to the next one. `UILongPressGestureRecognizer` takes part
-/// in UIKit's own arbitration instead: if the finger moves before the press
-/// duration is up, the press fails and the scroll view's pan gets the touch,
-/// the same as for an event in Calendar. Held long enough, it recognizes and
-/// keeps reporting the finger as it moves, which is the drag.
-///
-/// Translation is measured in global space, because the block being dragged is
-/// itself what moves — a local reading would chase its own offset.
-///
-/// On macOS this type exists only so `BlockDragModifier` has the same shape
-/// on both platforms; nothing attaches it there.
-private struct PressThenDrag {
-    let minimumDuration: TimeInterval
-    let onChanged: (CGSize) -> Void
-    let onEnded: () -> Void
-    let onCancelled: () -> Void
-}
-
-#if os(iOS)
-extension PressThenDrag: UIGestureRecognizerRepresentable {
-    final class Coordinator {
-        var start: CGPoint = .zero
-    }
-
-    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
-        Coordinator()
-    }
-
-    func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
-        let recognizer = UILongPressGestureRecognizer()
-        recognizer.minimumPressDuration = minimumDuration
-        return recognizer
-    }
-
-    func handleUIGestureRecognizerAction(
-        _ recognizer: UILongPressGestureRecognizer,
-        context: Context
-    ) {
-        let location = context.converter.location(in: .global)
-
-        switch recognizer.state {
-        case .began:
-            context.coordinator.start = location
-            onChanged(.zero)
-        case .changed:
-            let start = context.coordinator.start
-            onChanged(CGSize(width: location.x - start.x, height: location.y - start.y))
-        case .ended:
-            onEnded()
-        case .cancelled, .failed:
-            onCancelled()
-        default:
-            break
-        }
-    }
-}
-#endif
-
 #if DEBUG
 private struct CalendarPreviewHost: View {
     @State private var selected: Todo?

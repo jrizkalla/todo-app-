@@ -184,4 +184,66 @@ struct SummaryWindowTests {
 
         #expect(TodoListCard.hasContent(todos: [untimed]))
     }
+
+    // MARK: One asked for
+
+    /// A widget lists the whole day, so what is tapped there can be hours past
+    /// the end of what the card would draw.
+    @Test func windowStretchesToTheOneAskedFor() throws {
+        let context = try makeContext()
+        let soon = timed("Standup", at: 10, context: context)
+        let between = timed("Lunch", at: 14, context: context)
+        let late = timed("Dentist", at: 18, context: context)
+        var card = card(todos: [soon, between, late])
+        let now = today(at: 9)
+
+        #expect(InlineCalendarCard.Window(card: card, now: now).blocks.map(\.title) == ["Standup"])
+
+        card.including = late.uuid
+        let window = InlineCalendarCard.Window(card: card, now: now)
+        #expect(window.blocks.map(\.title) == ["Standup", "Lunch", "Dentist"])
+        #expect(window.isAhead == false)
+        #expect(window.hours.last! >= today(at: 18))
+    }
+
+    @Test func windowReachesBackForOneThatHasPassed() throws {
+        let context = try makeContext()
+        let past = timed("Standup", at: 9, context: context)
+        let next = timed("Dentist", at: 19, context: context)
+        var card = card(todos: [past, next])
+        card.including = past.uuid
+
+        let window = InlineCalendarCard.Window(card: card, now: today(at: 14))
+        #expect(window.start == today(at: 9))
+        #expect(window.blocks.map(\.title) == ["Standup", "Dentist"])
+        // Now is on the grid, so it is not a window further on.
+        #expect(window.isAhead == false)
+    }
+
+    @Test func askingForOneAlreadyThereChangesNothing() throws {
+        let context = try makeContext()
+        let soon = timed("Standup", at: 10, context: context)
+        var card = card(todos: [soon])
+        let before = InlineCalendarCard.Window(card: card, now: today(at: 9))
+        card.including = soon.uuid
+        let after = InlineCalendarCard.Window(card: card, now: today(at: 9))
+        #expect(before.start == after.start)
+        #expect(before.hours == after.hours)
+    }
+
+    /// Due today, but given a time yesterday: on neither card by itself.
+    @Test func anItemOnNeitherCardIsListedWhenAskedFor() throws {
+        let context = try makeContext()
+        let slipped = timed("Slipped", at: 10, context: context)
+        slipped.assignedDate = calendar.date(byAdding: .day, value: -1, to: today(at: 10))
+        slipped.dueDate = today(at: 0)
+        let plain = Todo(title: "Plain", assignedDate: today(at: 0))
+        context.insert(plain)
+        let onSchedule = timed("Timed", at: 12, context: context)
+        let todos = [slipped, plain, onSchedule]
+
+        #expect(TodoListCard.items(todos, on: .today).map(\.title) == ["Plain"])
+        #expect(TodoListCard.items(todos, on: .today, including: slipped.uuid).map(\.title) == ["Slipped", "Plain"])
+        #expect(TodoListCard.items(todos, on: .today, including: onSchedule.uuid).map(\.title) == ["Plain"])
+    }
 }

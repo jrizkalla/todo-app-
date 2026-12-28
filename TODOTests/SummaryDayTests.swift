@@ -177,7 +177,7 @@ struct SummaryDayTests {
     // MARK: Headline
 
     @Test func headlineCountsTheDay() {
-        #expect(TomorrowStatus.phrase(todos: 0, events: 0) == "Tomorrow is clear.")
+        #expect(TomorrowStatus.phrase(todos: 0, events: 0) == "Nothing planned for tomorrow.")
         #expect(TomorrowStatus.phrase(todos: 1, events: 0) == "1 to-do tomorrow.")
         #expect(TomorrowStatus.phrase(todos: 3, events: 1) == "3 to-dos and 1 event tomorrow.")
     }

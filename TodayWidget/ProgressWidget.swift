@@ -77,13 +77,17 @@ struct ProgressWidgetView: View {
             rectangular
         #endif
         default:
-            if entry.isUnavailable {
-                unavailable
-            } else if family == .systemMedium {
-                medium
-            } else {
-                small
+            Group {
+                if entry.isUnavailable {
+                    unavailable
+                } else if family == .systemMedium {
+                    medium
+                } else {
+                    small
+                }
             }
+            // Anywhere but the medium's next task.
+            .widgetURL(AppURL.today())
         }
     }
 
@@ -129,26 +133,14 @@ struct ProgressWidgetView: View {
             HStack(spacing: 14) {
                 ProgressRing(entry: entry, diameter: 62, monochrome: monochrome)
 
-                VStack(alignment: .leading, spacing: 3) {
+                Group {
                     if let next = entry.next {
-                        Text(nextLabel)
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .textCase(.uppercase)
-
-                        Text(next.title)
-                            .font(.callout.weight(.medium))
-                            // Two lines, because this is the one title the
-                            // widget shows: truncating it to fit a column that
-                            // has room to spare would hide the very thing the
-                            // row is for.
-                            .lineLimit(2)
-
-                        if let time = next.time {
-                            Text(time)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                        Link(destination: AppURL.today(todo: next.id)) {
+                            nextUp(next)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
                         }
+                        .foregroundStyle(.primary)
                     } else {
                         Text(caption)
                             .font(.callout)
@@ -163,6 +155,29 @@ struct ProgressWidgetView: View {
             .frame(maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    /// The next task beside the medium ring. Tapping it opens the app there.
+    private func nextUp(_ next: TodoSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(nextLabel)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .textCase(.uppercase)
+
+            Text(next.title)
+                .font(.callout.weight(.medium))
+                // Two lines, because this is the one title the widget shows:
+                // truncating it to fit a column that has room to spare would
+                // hide the very thing the row is for.
+                .lineLimit(2)
+
+            if let time = next.time {
+                Text(time)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 
     #if !os(macOS)

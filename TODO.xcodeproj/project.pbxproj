@@ -486,7 +486,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = Kalends;
 				INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = "Kalends shows your calendar events alongside your to-dos, and converts one to the other when you ask it to.";
 				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "Kalends needs background location access to deliver location-based reminders even when the app is closed.";
-				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Kalends uses your location to remind you about tasks when you arrive at or leave a place.";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Kalends uses your location to remind you about tasks when you arrive at or leave a place, and to show you the weather.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Kalends listens while you talk so it can turn what you say into to-dos. Audio stays on your device.";
 				INFOPLIST_KEY_NSRemindersFullAccessUsageDescription = "Kalends imports your reminders into its Inbox so you can organize them alongside your other tasks.";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Kalends transcribes what you say on your device to turn it into to-dos.";
@@ -541,7 +541,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = Kalends;
 				INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = "Kalends shows your calendar events alongside your to-dos, and converts one to the other when you ask it to.";
 				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "Kalends needs background location access to deliver location-based reminders even when the app is closed.";
-				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Kalends uses your location to remind you about tasks when you arrive at or leave a place.";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Kalends uses your location to remind you about tasks when you arrive at or leave a place, and to show you the weather.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Kalends listens while you talk so it can turn what you say into to-dos. Audio stays on your device.";
 				INFOPLIST_KEY_NSRemindersFullAccessUsageDescription = "Kalends imports your reminders into its Inbox so you can organize them alongside your other tasks.";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Kalends transcribes what you say on your device to turn it into to-dos.";

@@ -122,6 +122,9 @@ struct RootView: View {
     /// answered by the surface that handled the first.
     @State private var capturedTodo: CapturedTodo?
 
+    /// What a widget last asked the Today summary to show.
+    @State private var todayRequest: TodayRequest?
+
     /// Whether the create button has its hold picker or its menu open.
     @State private var createExpansion: CreateControlExpansion = .none
 
@@ -225,10 +228,13 @@ struct RootView: View {
                 guard windowState.tab == .today else { return }
                 captureIntoInbox()
             }
-            // The Control Center button, which arrives as a URL — see `AppURL`.
+            // A tap on a widget, which arrives as a URL — see `AppURL`.
             .onOpenURL { url in
-                guard AppURL.action(for: url) == .newTodo else { return }
-                captureIntoInbox()
+                switch AppURL.action(for: url) {
+                case .newTodo: captureIntoInbox()
+                case .today(let todo): showToday(todo: todo)
+                case nil: break
+                }
             }
             .onReceive(NotificationCenter.default.publisher(for: PendingBrainDump.didChange)) { _ in
                 claimPendingBrainDump()
@@ -275,6 +281,15 @@ struct RootView: View {
             windowState.list = destination
             windowState.tab = .lists
         }
+    }
+
+    /// Show the Today summary, scrolled to `todo` if there is one.
+    private func showToday(todo: UUID?) {
+        createExpansion = .none
+        // A sheet stays up over whichever tab is showing.
+        calendarSelectedTodo = nil
+        todayRequest = TodayRequest(todo: todo)
+        windowState.tab = .today
     }
 
     /// Answer Cmd+N on Today: put a new to-do in the Inbox and show it, ready
@@ -500,6 +515,7 @@ struct RootView: View {
             Tab(AppTab.today.title, systemImage: AppTab.today.symbol, value: AppTab.today) {
                 NavigationStack {
                     AISummaryView(
+                        request: todayRequest,
                         onOpenSchedule: { day in
                             let date = day.start(calendar: settings.calendar)
                             calendarAnchor = date

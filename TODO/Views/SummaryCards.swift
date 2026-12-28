@@ -1,6 +1,5 @@
 import SwiftUI
 import SwiftData
-import UniformTypeIdentifiers
 
 /// Compact cards on the Today sheet.
 ///
@@ -28,10 +27,8 @@ struct SummaryCard<Content: View>: View {
     /// shorter than its content either way.
     var fillsHeight = false
     @ViewBuilder var content: Content
-    /// Set when the card can be moved: holding its title lifts it.
-    @Environment(\.cardReorder) private var reorder
-    /// For the lifted copy, which is drawn on its own at the card's width.
-    @State private var width: CGFloat = 0
+    /// Lifting the finger off a card that was held to move it is not a tap.
+    @Environment(\.isCardLifted) private var isLifted
     /// Told where this card is when it opens a tab, which grows out of it.
     @Environment(\.tabTravel) private var tabTravel
     @State private var place = CardPlace()
@@ -39,6 +36,7 @@ struct SummaryCard<Content: View>: View {
     var body: some View {
         if let action {
             Button {
+                guard !isLifted else { return }
                 tabTravel?.open(from: place.frame)
                 action()
             } label: {
@@ -47,7 +45,7 @@ struct SummaryCard<Content: View>: View {
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
                     place.frame = $0
                 }
-                .buttonStyle(PressableCardStyle())
+                .buttonStyle(PressableCardStyle(ignoresPress: isLifted))
                 .accessibilityAddTraits(.isButton)
         } else {
             panel
@@ -55,24 +53,8 @@ struct SummaryCard<Content: View>: View {
     }
 
     private var panel: some View {
-        card(
-            titleRow.modifier(TitleDrag(reorder: reorder) {
-                // The copy under the finger: the card's title on a card of
-                // its width. Not the whole card, which the system would
-                // shrink to the size of the title row it was lifted from.
-                titleRow
-                    .padding(16)
-                    .frame(width: width, alignment: .leading)
-                    .raisedCard()
-                    .environment(\.cardWhiteness, 1)
-            })
-        )
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-    }
-
-    private func card<Title: View>(_ title: Title) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            title
+            titleRow
             content
         }
         // Its full height even when offered less, so a long list makes the
@@ -103,8 +85,6 @@ struct SummaryCard<Content: View>: View {
                     .foregroundStyle(.tertiary)
             }
         }
-        // The whole row lifts the card, not only the words in it.
-        .contentShape(Rectangle())
     }
 }
 
@@ -112,92 +92,6 @@ struct SummaryCard<Content: View>: View {
 /// changes on every frame of a scroll and only a tap reads it.
 private final class CardPlace {
     var frame: CGRect = .zero
-}
-
-/// Which card this is and what to do when the user picks it up, handed to a
-/// `SummaryCard` by the sheet that arranges them.
-struct CardReorder {
-    let card: TodayCard
-    let begin: () -> Void
-}
-
-extension EnvironmentValues {
-    /// Set on a card the user can move by holding its title.
-    @Entry var cardReorder: CardReorder?
-}
-
-/// Holding the title row picks the card up, with the whole card as the copy
-/// under the finger.
-///
-/// The system's drag and drop rather than a hand-made gesture: it gives the
-/// hold, the lift and the haptic, and it works inside the sheet's scroll
-/// view without fighting it for the finger.
-private struct TitleDrag<Preview: View>: ViewModifier {
-    let reorder: CardReorder?
-    @ViewBuilder let preview: () -> Preview
-
-    func body(content: Content) -> some View {
-        if let reorder {
-            content.onDrag {
-                reorder.begin()
-                return TodayCardDrag.itemProvider(for: reorder.card)
-            } preview: {
-                preview()
-            }
-        } else {
-            content
-        }
-    }
-}
-
-/// What a moving card carries.
-enum TodayCardDrag {
-    /// The card's name, as plain text only this app can see: it means
-    /// nothing anywhere else, so another app must not be offered it.
-    static func itemProvider(for card: TodayCard) -> NSItemProvider {
-        let provider = NSItemProvider()
-        provider.registerDataRepresentation(for: .plainText, visibility: .ownProcess) { completion in
-            completion(Data(card.rawValue.utf8), nil)
-            return nil
-        }
-        return provider
-    }
-}
-
-/// Moves the card being dragged as it passes over another.
-///
-/// The cards rearrange while the finger moves, not when it lifts, so the
-/// user sees where the card will land; each move is saved as it happens.
-/// A card moves only once the finger is past the middle of the one it is
-/// over, in the direction it is heading. Otherwise a short card swapped
-/// with a tall one would leave the finger over the tall one again, and the
-/// two would trade places back and forth.
-struct TodayCardDrop: DropDelegate {
-    let target: TodayCard
-    /// The height of the target card.
-    let height: CGFloat
-    let order: [TodayCard]
-    @Binding var dragged: TodayCard?
-    let move: (TodayCard, TodayCard) -> Void
-
-    func validateDrop(info: DropInfo) -> Bool { dragged != nil }
-
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        if let dragged, dragged != target,
-           let from = order.firstIndex(of: dragged),
-           let to = order.firstIndex(of: target) {
-            let pastMiddle = to > from
-                ? info.location.y > height / 2
-                : info.location.y < height / 2
-            if pastMiddle { move(dragged, target) }
-        }
-        return DropProposal(operation: .move)
-    }
-
-    func performDrop(info: DropInfo) -> Bool {
-        dragged = nil
-        return true
-    }
 }
 
 /// The press response every tappable card and the create button share.
@@ -208,12 +102,16 @@ struct TodayCardDrop: DropDelegate {
 /// is what keeps the feedback identical everywhere.
 struct PressableCardStyle: ButtonStyle {
     var pressedScale: CGFloat = 0.97
+    /// Set while the press has become something else, a card being moved, but
+    /// the finger is still down and the button still counts itself pressed.
+    var ignoresPress = false
 
     func makeBody(configuration: Configuration) -> some View {
+        let isPressed = configuration.isPressed && !ignoresPress
         configuration.label
-            .scaleEffect(configuration.isPressed ? pressedScale : 1)
-            .opacity(configuration.isPressed ? 0.9 : 1)
-            .animation(Theme.Animation.quick, value: configuration.isPressed)
+            .scaleEffect(isPressed ? pressedScale : 1)
+            .opacity(isPressed ? 0.9 : 1)
+            .animation(Theme.Animation.quick, value: isPressed)
     }
 }
 
@@ -291,103 +189,6 @@ extension View {
             }
             .clipShape(shape)
         }
-    }
-}
-
-// MARK: Weather
-
-/// Today's high, low, and chance of rain, with the rest of the week beneath.
-///
-/// Driven by the same `WeatherForecast` the summary prompt is built from, so
-/// the card and the generated text can never disagree.
-struct WeatherSummaryCard: View {
-    let forecast: WeatherForecast?
-
-    var body: some View {
-        SummaryCard(title: "Weather", symbol: symbol) {
-            if let forecast, !forecast.daily.time.isEmpty {
-                content(for: forecast.daily)
-            } else {
-                Text("Weather unavailable")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    private func content(for daily: WeatherForecast.DailyForecast) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(temperature(daily.temperatureMax[0]))
-                    .font(.system(size: 34, weight: .medium, design: .rounded))
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Low \(temperature(daily.temperatureMin[0]))")
-                    if let chance = daily.precipitationProbabilityMax.first ?? nil, chance > 0 {
-                        Label("\(chance)%", systemImage: "drop.fill")
-                    }
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-
-            // The next few days, so "should I plan around the weather" is
-            // answerable without leaving the summary.
-            HStack(spacing: 0) {
-                ForEach(upcoming(daily), id: \.offset) { day in
-                    VStack(spacing: 3) {
-                        Text(day.label)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                        Image(systemName: day.symbol)
-                            .font(.caption)
-                            .foregroundStyle(day.chance > 40 ? Color.blue : .secondary)
-                        Text(temperature(day.high))
-                            .font(.caption2.weight(.medium))
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-            }
-        }
-    }
-
-    /// Days after today, labelled by weekday.
-    private func upcoming(_ daily: WeatherForecast.DailyForecast) -> [UpcomingDay] {
-        let parser = Date.ISO8601FormatStyle(dateSeparator: .dash, dateTimeSeparator: .space)
-            .year().month().day()
-
-        return (1..<min(daily.time.count, 6)).map { index in
-            let chance = daily.precipitationProbabilityMax[index] ?? 0
-            let date = try? Date(daily.time[index], strategy: parser)
-
-            return UpcomingDay(
-                offset: index,
-                label: date?.formatted(.dateTime.weekday(.abbreviated)) ?? daily.time[index],
-                high: daily.temperatureMax[index],
-                chance: chance,
-                symbol: chance > 40 ? "cloud.rain.fill" : (chance > 15 ? "cloud.sun.fill" : "sun.max.fill")
-            )
-        }
-    }
-
-    private struct UpcomingDay {
-        let offset: Int
-        let label: String
-        let high: Double
-        let chance: Int
-        let symbol: String
-    }
-
-    /// Today's chance of rain picks the icon, so the card reads at a glance.
-    private var symbol: String {
-        guard let chance = forecast?.daily.precipitationProbabilityMax.first ?? nil else {
-            return "cloud.sun"
-        }
-        return chance > 40 ? "cloud.rain" : "cloud.sun"
-    }
-
-    private func temperature(_ value: Double) -> String {
-        "\(Int(value.rounded()))°"
     }
 }
 
@@ -585,6 +386,9 @@ struct InlineCalendarCard: View {
     var day: Date = Date()
     var calendar: Calendar = .current
     var defaultDuration: TimeInterval
+    /// A to-do to draw even if it is outside the hours the card would cover:
+    /// one tapped in a widget, which lists the whole day's.
+    var including: UUID?
     /// Tapping the card opens the full calendar on this day.
     var onOpen: (() -> Void)?
 
@@ -749,7 +553,7 @@ struct InlineCalendarCard: View {
             // live window has to look further out for the next thing scheduled.
             // Untimed work is deliberately absent — it has no place on an hour
             // grid, and the Any Time card already lists it.
-            var all: [(id: String, title: String, start: Date, duration: TimeInterval, color: Color)] = []
+            var all: [(id: String, title: String, start: Date, duration: TimeInterval, color: Color, todo: UUID?)] = []
 
             for todo in TodoQueries.timed(card.todos, on: card.day, calendar: calendar) {
                 guard let todoStart = todo.assignedDate else { continue }
@@ -760,7 +564,8 @@ struct InlineCalendarCard: View {
                     title: todo.title.isEmpty ? "Untitled" : todo.title,
                     start: todoStart,
                     duration: duration,
-                    color: todo.color
+                    color: todo.color,
+                    todo: todo.uuid
                 ))
             }
 
@@ -773,22 +578,25 @@ struct InlineCalendarCard: View {
                     title: event.title,
                     start: start,
                     duration: event.end.timeIntervalSince(start),
-                    color: Color(hex: event.colorHex)
+                    color: Color(hex: event.colorHex),
+                    todo: nil
                 ))
             }
 
             // The window the card would draw if something is coming up right
             // now; otherwise the first two-hour stretch that has anything in it.
             let span = Double(max(Int(card.lookahead / 3600) + 2, 3)) * 3600
-            func overlapping(_ windowStart: Date) -> [(id: String, title: String, start: Date, duration: TimeInterval, color: Color)] {
+            func overlapping(_ windowStart: Date) -> [(id: String, title: String, start: Date, duration: TimeInterval, color: Color, todo: UUID?)] {
                 let end = windowStart.addingTimeInterval(span)
                 return all.filter { $0.start < end && $0.start.addingTimeInterval($0.duration) > windowStart }
             }
 
             var candidates = isWholeDay ? all : overlapping(live)
+            var start: Date
+            var isAhead: Bool
             if isWholeDay {
-                self.start = calendar.startOfHour(for: all.map(\.start).min() ?? day)
-                self.isAhead = true
+                start = calendar.startOfHour(for: all.map(\.start).min() ?? day)
+                isAhead = true
             } else if candidates.isEmpty,
                // Only work still ahead of us: something that ended this morning
                // is not "next up".
@@ -800,14 +608,26 @@ struct InlineCalendarCard: View {
                 // fall, and so the hour labels stay whole hours.
                 let anchor = calendar.startOfHour(for: next.start)
                 candidates = overlapping(anchor)
-                self.start = anchor
-                self.isAhead = true
+                start = anchor
+                isAhead = true
             } else {
-                self.start = live
-                self.isAhead = false
+                start = live
+                isAhead = false
             }
 
-            let start = self.start
+            // Stretched to reach the one asked for, with whatever is between.
+            if let including = card.including,
+               let wanted = all.first(where: { $0.id == "todo-\(including.uuidString)" }),
+               !candidates.contains(where: { $0.id == wanted.id }) {
+                let end = max(start.addingTimeInterval(span), wanted.start.addingTimeInterval(wanted.duration))
+                let stretched = min(start, calendar.startOfHour(for: wanted.start))
+                start = stretched
+                candidates = all.filter { $0.start < end && $0.start.addingTimeInterval($0.duration) > stretched }
+                if start <= now { isAhead = false }
+            }
+
+            self.start = start
+            self.isAhead = isAhead
             let slots = CalendarLayout.slots(
                 for: candidates.map {
                     .init(id: $0.id, start: $0.start, end: $0.start.addingTimeInterval($0.duration))
@@ -820,6 +640,7 @@ struct InlineCalendarCard: View {
                     start: candidate.start,
                     duration: candidate.duration,
                     color: candidate.color,
+                    todo: candidate.todo,
                     slot: slots[candidate.id] ?? CalendarSlot(offset: 0, width: 1)
                 )
             }
@@ -863,6 +684,8 @@ struct InlineCalendarCard: View {
         let start: Date
         let duration: TimeInterval
         let color: Color
+        /// The to-do this is, or `nil` for an event.
+        let todo: UUID?
         let slot: CalendarSlot
 
         func view(columnWidth: CGFloat, hourHeight: CGFloat, windowStart: Date) -> some View {
@@ -898,6 +721,7 @@ struct InlineCalendarCard: View {
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
             }
+            .todayFocusTarget(todo)
             .offset(x: columnWidth * slot.offset, y: offset)
             .zIndex(Double(slot.depth))
         }
@@ -929,6 +753,8 @@ private extension Calendar {
 struct TodoListCard: View {
     let todos: [Todo]
     var day: SummaryDay = .today
+    /// A to-do to list even if the card would leave it out. See `items`.
+    var including: UUID?
     /// Tapping the card opens the day's list.
     var onOpen: (() -> Void)?
 
@@ -939,21 +765,37 @@ struct TodoListCard: View {
     /// Whether this card would draw anything, for callers deciding whether to
     /// place it at all. Same query the card itself runs, so a caller cannot end
     /// up disagreeing with the card about whether it is empty.
-    static func hasContent(todos: [Todo], day: SummaryDay = .today) -> Bool {
-        !items(todos, on: day).isEmpty
+    static func hasContent(todos: [Todo], day: SummaryDay = .today, including: UUID? = nil) -> Bool {
+        !items(todos, on: day, including: including).isEmpty
     }
 
     /// The day's work with no time of day. See `TodoQueries.untimedToday`.
-    private static func items(_ todos: [Todo], on day: SummaryDay) -> [Todo] {
+    ///
+    /// - Parameter including: one tapped in a widget. Usually here already, or
+    ///   on the schedule. One that is due but was given a time on an earlier
+    ///   day is on neither, though the widget lists it, so it is added.
+    static func items(
+        _ todos: [Todo], on day: SummaryDay, including: UUID? = nil,
+        calendar: Calendar = .current, now: Date = Date()
+    ) -> [Todo] {
         switch day {
-        case .today: TodoQueries.untimedToday(todos)
-        case .tomorrow: TodoQueries.untimedTomorrow(todos)
+        case .today:
+            let untimed = TodoQueries.untimedToday(todos, calendar: calendar, now: now)
+            guard let including,
+                  let wanted = TodoQueries.today(todos, calendar: calendar, now: now)
+                      .first(where: { $0.uuid == including }),
+                  wanted.assignedHasTime,
+                  !TodoQueries.timed(todos, on: now, calendar: calendar).contains(where: { $0.uuid == including })
+            else { return untimed }
+            return [wanted] + untimed
+        case .tomorrow:
+            return TodoQueries.untimedTomorrow(todos, calendar: calendar, now: now)
         }
     }
 
     @ViewBuilder
     var body: some View {
-        let items = Self.items(todos, on: day)
+        let items = Self.items(todos, on: day, including: including)
         // An empty list means no card: "Nothing to do" on its own panel is a
         // whole card spent saying there is nothing to show. The summary drops it
         // and, if the schedule went too, says so once. See `AISummaryView`.
@@ -1008,6 +850,7 @@ struct TodoListCard: View {
         // The checkbox is the only control here; a tap anywhere else should
         // fall through to the card's own "open the list" action.
         .contentShape(Rectangle())
+        .todayFocusTarget(todo.uuid, outset: 6, cornerRadius: 10)
     }
 }
 
@@ -1079,7 +922,7 @@ struct AllClearCard: View {
 
         ScrollView {
             VStack(spacing: 14) {
-                WeatherSummaryCard(forecast: nil)
+                WeatherCard(day: .today, state: .ready(.sample(.clear), place: "Toronto"))
                 TodayProgressSection(day: Calendar.current.startOfDay(for: .now))
                 InlineCalendarCard(todos: [], events: [], defaultDuration: 15 * 60)
                 TodoListCard(todos: [])

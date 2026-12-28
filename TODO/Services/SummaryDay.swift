@@ -99,7 +99,7 @@ enum TomorrowStatus {
         var parts: [String] = []
         if todos > 0 { parts.append(todos == 1 ? "1 to-do" : "\(todos) to-dos") }
         if events > 0 { parts.append(events == 1 ? "1 event" : "\(events) events") }
-        guard !parts.isEmpty else { return "Tomorrow is clear." }
+        guard !parts.isEmpty else { return "Nothing planned for tomorrow." }
 
         let count = parts.joined(separator: " and ") + " tomorrow"
         guard let firstStart else { return count + "." }

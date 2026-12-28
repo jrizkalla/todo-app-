@@ -22,6 +22,15 @@ enum AppURL {
     /// makes for Cmd+N.
     static let newTodo = URL(string: "\(scheme)://new")!
 
+    /// Open the Today summary: what tapping a widget does.
+    ///
+    /// - Parameter todo: the to-do that was tapped, to scroll to.
+    static func today(todo: UUID? = nil) -> URL {
+        let url = URL(string: "\(scheme)://today")!
+        guard let todo else { return url }
+        return url.appending(queryItems: [URLQueryItem(name: "todo", value: todo.uuidString)])
+    }
+
     /// What an incoming URL is asking for, or `nil` if it is not ours.
     ///
     /// Parsed into a case rather than compared against `newTodo` directly so an
@@ -32,12 +41,18 @@ enum AppURL {
         guard url.scheme == scheme else { return nil }
         switch url.host() {
         case "new": return .newTodo
+        case "today":
+            // One that will not parse still opens the screen.
+            let todo = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first { $0.name == "todo" }?.value
+            return .today(todo: todo.flatMap(UUID.init(uuidString:)))
         default: return nil
         }
     }
 
     enum Action: Hashable {
         case newTodo
+        case today(todo: UUID?)
     }
 }
 

@@ -309,6 +309,13 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section("Weather") {
+                Link("Forecasts by Open-Meteo", destination: OpenMeteo.website)
+                Text("Your approximate location is sent to Open-Meteo to get the forecast for your Today screen.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             DataExportSection()
             
             Section("Developer") {

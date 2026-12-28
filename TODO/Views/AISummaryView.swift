@@ -6,7 +6,6 @@
 //
 import Combine
 import SwiftUI
-import WeatherKit
 import SwiftData
 
 /// The Today screen: today and tomorrow, side by side over one wallpaper.
@@ -44,6 +43,11 @@ struct AISummaryView : View {
     @State private var hasChosenDay = false
     /// The day a swipe set off from, until it comes to rest.
     @State private var dayBeforeSwipe: SummaryDay?
+    /// The item a widget asked for, until the app is next left.
+    @State private var focus: TodayFocus?
+    /// The last request answered, so coming back to the tab does not answer
+    /// it again.
+    @State private var answeredRequest: UUID?
     /// Whether the app has been in the background since the last arrival.
     @State private var wasInBackground = false
 
@@ -63,6 +67,8 @@ struct AISummaryView : View {
     @Query(TodoQueries.datedUnresolvedDescriptor())
     var todos: [Todo]
 
+    /// Set when a widget has asked for this screen.
+    var request: TodayRequest?
     /// Tapping a day's schedule card. The Today tab wires this to the calendar.
     var onOpenSchedule: ((SummaryDay) -> Void)?
     /// Tapping a day's Progress or Any Time card. The Today tab wires this to
@@ -97,6 +103,27 @@ struct AISummaryView : View {
         guard !hasChosenDay else { return }
         isArriving = true
         if openingDay(events: []) == .today || !settings.showCalendarEvents { settleArrival() }
+    }
+
+    /// Show what a widget asked for.
+    ///
+    /// The screen alone opens on whichever day it would have. An item is one
+    /// of today's, so for that it is always today.
+    private func answer(_ request: TodayRequest?) {
+        guard let request, request.id != answeredRequest else { return }
+        answeredRequest = request.id
+        guard let todo = request.todo else {
+            focus = nil
+            arrive(forgettingChoice: true)
+            return
+        }
+        isArriving = false
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            day = .today
+            focus = TodayFocus(request: request.id, todo: todo)
+        }
     }
 
     private func settleArrival() {
@@ -171,11 +198,6 @@ struct AISummaryView : View {
         }
     }
 
-    /// Whether the weather card is on the sheet. Off for now; the card and
-    /// the forecast behind it are kept, and the forecast still informs the
-    /// headline.
-    static let showsWeatherCard = false
-
     // MARK: Body
 
     private func page(for day: SummaryDay) -> some View {
@@ -183,11 +205,14 @@ struct AISummaryView : View {
             day: day,
             todos: todos,
             events: events,
-            weather: weatherService.weather,
+            weather: weatherService.state,
             reveal: reveal,
+            focus: day == .today ? focus : nil,
             isPage: $isPage,
             onOpenSchedule: onOpenSchedule.map { open in { open(day) } },
             onOpenAnyTime: onOpenList.map { open in { open(day) } },
+            onAllowWeather: weatherService.requestAccess,
+            onRetryWeather: weatherService.refresh,
             // Busy with this page already, so it is not swapped under them.
             onInteract: { isArriving = false }
         ) {
@@ -229,13 +254,16 @@ struct AISummaryView : View {
             }
         }
         .onAppear { arrive() }
+        .onChange(of: request, initial: true) { _, request in answer(request) }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .background:
                 wasInBackground = true
+                focus = nil
             case .active where wasInBackground:
                 wasInBackground = false
                 arrive(forgettingChoice: true)
+                weatherService.refresh()
                 Task { await loadEvents() }
             default:
                 break
@@ -248,7 +276,14 @@ struct AISummaryView : View {
         }
         .task(id: [settings.showCalendarEvents ? 1 : 0, eventStore.revision]) { await loadEvents() }
         .task { await refreshSummary() }
-        .onChange(of: weatherService.weather) {
+        .task {
+            // Again every so often for a screen left open, as on a Mac.
+            while !Task.isCancelled {
+                weatherService.refresh()
+                try? await Task.sleep(for: .seconds(TodoWeatherService.refreshInterval))
+            }
+        }
+        .onChange(of: weatherService.forecast) {
             Task { await refreshSummary() }
         }
     }
@@ -270,7 +305,7 @@ struct AISummaryView : View {
         let memoryStore = MemoryStore(context: context)
 
         aiSummaryService.userInfo = settings.userInfo
-        aiSummaryService.weather = weatherService.weather
+        aiSummaryService.weather = weatherService.forecast
         aiSummaryService.visibleCalendars = settings.visibleCalendars
         // Read before generating, so the facts learned earlier today are in
         // front of the model for the refinements that follow.

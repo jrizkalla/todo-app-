@@ -52,23 +52,12 @@ extension SummaryFingerprint {
         return ["memory:\(text)"]
     }
 
-    static func weather(_ forecast: WeatherForecast?) -> [String] {
-        guard let forecast else { return [] }
-        let daily = forecast.daily
-        // Guard against the parallel arrays disagreeing rather than trusting
-        // `time` to be the shortest: a truncated response should produce a
-        // shorter fingerprint, not a crash.
-        let count = min(
-            daily.time.count,
-            daily.temperatureMax.count,
-            daily.temperatureMin.count,
-            daily.precipitationProbabilityMax.count
-        )
-        let location = "location: \(forecast.latitude),\(forecast.longitude) \(forecast.timezone)"
-        return [location] + (0..<count).map { i in
-            let precipitation = daily.precipitationProbabilityMax[i]?.description ?? "none"
-            return "\(daily.time[i]): \(daily.temperatureMin[i])-\(daily.temperatureMax[i]) p\(precipitation)"
-        }
+    /// The very lines the prompts carry, already rounded so that a forecast
+    /// fetched again an hour later usually comes out the same.
+    static func weather(
+        _ forecast: WeatherForecast?, now: Date = Date(), calendar: Calendar = .current
+    ) -> [String] {
+        forecast?.promptLines(now: now, calendar: calendar) ?? []
     }
 
     /// One line per to-do, covering every field `TodoStruct.promptRepresentation`

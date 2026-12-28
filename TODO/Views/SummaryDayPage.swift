@@ -4,7 +4,6 @@
 //
 
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// One day of the Today screen: its headline on the wallpaper, and the card
 /// that swipes up over it to become the day's page.
@@ -18,9 +17,12 @@ struct SummaryDayPage<Headline: View>: View {
     let todos: [Todo]
     /// Events of both days.
     let events: [CalendarEvent]
-    var weather: WeatherForecast?
+    var weather: WeatherState = .unavailable
     /// Where this day's card is, reported as it moves.
     let reveal: SummaryReveal
+
+    /// The item to scroll to, when a widget asked for one.
+    var focus: TodayFocus?
 
     /// How far the content has scrolled, in points from its top. The resting
     /// screen is the first screenful of the scroll view, so this runs from 0 at
@@ -59,16 +61,26 @@ struct SummaryDayPage<Headline: View>: View {
     /// as it shrinks into the small one. See `title`.
     @State private var titleWidth: CGFloat = 0
     @State private var titleRowWidth: CGFloat = 0
-    /// The card the user is moving by its title, while they are.
-    @State private var draggedCard: TodayCard?
-    /// Each card's height, for deciding when a dragged card has passed the
-    /// middle of the one under it. See `TodayCardDrop`.
-    @State private var cardHeights: [TodayCard: CGFloat] = [:]
+    /// The cards being moved about by hand.
+    @State private var shuffle = CardShuffle()
+    /// Scrolls the page while a held card is near its edge.
+    @State private var shuffleClock = FrameClock()
+    /// How far the page scrolls, and where it is on screen, for that.
+    @State private var scrollEnd: CGFloat = 0
+    @State private var viewport: CGRect = .zero
+
+    /// The last request for an item scrolled to, and until when the page goes
+    /// on following it. See `followFocus`.
+    @State private var followedRequest: UUID?
+    @State private var followUntil: TimeInterval = 0
 
     /// Tapping the schedule card.
     var onOpenSchedule: (() -> Void)?
     /// Tapping the Progress or Any Time card.
     var onOpenAnyTime: (() -> Void)?
+    /// The weather card asking for the user's location, and to try again.
+    var onAllowWeather: () -> Void = {}
+    var onRetryWeather: () -> Void = {}
     /// A finger has gone down on the page.
     var onInteract: () -> Void = {}
     /// The one line on the wallpaper at rest.
@@ -134,7 +146,13 @@ struct SummaryDayPage<Headline: View>: View {
     ///   second of scroll offset (positive is upwards), so a release carries
     ///   on from where the finger left it.
     private func setRevealed(_ revealed: Bool, speed: CGFloat = 0) {
-        let target = revealed ? travel : 0
+        move(to: revealed ? travel : 0, atTop: revealed, speed: speed)
+    }
+
+    /// Scroll to `target` the way the card snaps.
+    ///
+    /// - Parameter atTop: whether that leaves the card up as the page.
+    private func move(to target: CGFloat, atTop: Bool, speed: CGFloat = 0) {
         isSnapping = true
 
         // Planned on the first frame rather than now. A release reaches the
@@ -173,8 +191,44 @@ struct SummaryDayPage<Headline: View>: View {
             return elapsed < plan.motion.duration
         } completion: {
             isSnapping = false
-            settle(atTop: revealed)
+            settle(atTop: atTop)
         }
+    }
+
+    // MARK: Focus
+
+    /// A request, and the scroll offset that answers it as things stand.
+    private struct FocusMove: Equatable {
+        var request: UUID?
+        var target: CGFloat?
+    }
+
+    /// With the item not on the page, or not yet, the page still comes up.
+    private var focusMove: FocusMove {
+        guard let focus, travel > 0 else { return FocusMove() }
+        let target = focus.frame.map {
+            TodayFocus.offset(
+                showing: $0, top: travel, end: scrollEnd,
+                pageHeight: pageHeight, titleHeight: titleBarHeight
+            )
+        }
+        return FocusMove(request: focus.request, target: target ?? travel)
+    }
+
+    /// Scroll to the item asked for, and again if it moves soon after.
+    ///
+    /// Which it does when the app was opened by the tap: the events and the
+    /// forecast arrive after the first layout, and push the cards down. A
+    /// finger on the page ends it, as does a few seconds going by.
+    private func followFocus(_ move: FocusMove) {
+        guard let request = move.request, let target = move.target else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if request != followedRequest {
+            followedRequest = request
+            followUntil = now + 4
+        }
+        guard now < followUntil else { return }
+        self.move(to: target, atTop: true, speed: isSnapping ? velocity.current() : 0)
     }
 
     /// Turn the card into the page if it came to rest at the top, and back
@@ -277,9 +331,10 @@ struct SummaryDayPage<Headline: View>: View {
         }
     }
 
-    /// The schedule and Any Time cards, or a single "All clear" in their place.
+    /// The day's cards, with "All clear" in place of the schedule and Any Time
+    /// when there is neither.
     ///
-    /// Each card hides itself when it has nothing to show; this decides what to
+    /// Each of those hides itself when it has nothing to show; this decides what to
     /// do when that leaves nothing at all. The emptiness checks come from the
     /// cards themselves (`hasContent`) rather than being reimplemented here, so
     /// the placement and the card can never disagree about whether it is empty.
@@ -296,20 +351,22 @@ struct SummaryDayPage<Headline: View>: View {
                 day: day.start(now: context.date, calendar: settings.calendar),
                 calendar: settings.calendar,
                 defaultDuration: settings.defaultEventDuration,
+                including: focus?.todo,
                 onOpen: onOpenSchedule
             )
             let hasSchedule = schedule.hasContent(now: context.date)
-            let hasAnyTime = TodoListCard.hasContent(todos: todos, day: day)
+            let hasAnyTime = TodoListCard.hasContent(todos: todos, day: day, including: focus?.todo)
 
             let shown = settings.todayCardOrder.filter { card in
                 switch card {
                 case .schedule: hasSchedule
                 case .anyTime: hasAnyTime
-                case .weather: AISummaryView.showsWeatherCard
+                // Always: it says why when it has no forecast.
+                case .weather: true
                 }
             }
 
-            VStack(spacing: 14) {
+            VStack(spacing: CardShuffle.spacing) {
                 // Leads the day's cards: how far in, before what is left. Not
                 // for tomorrow, which nobody is part-way through.
                 if day == .today {
@@ -320,28 +377,26 @@ struct SummaryDayPage<Headline: View>: View {
                     )
                 }
 
-                // In the order the user last dragged them into.
+                // In the order the user last moved them into.
                 ForEach(shown, id: \.self) { card in
-                    todayCard(card, schedule: schedule)
-                        .environment(\.cardReorder, CardReorder(card: card) { draggedCard = card })
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
-                            cardHeights[card] = $0
-                        }
-                        .onDrop(of: [.plainText], delegate: TodayCardDrop(
-                            target: card,
-                            height: cardHeights[card] ?? 0,
-                            order: settings.todayCardOrder,
-                            dragged: $draggedCard,
+                    todayCard(card, schedule: schedule, now: context.date)
+                        .shuffles(
+                            card, among: shown, in: shuffle,
+                            // Not while the sheet is still a card itself, at
+                            // the bottom of the wallpaper.
+                            isEnabled: isPage,
+                            onPickUp: pickedUpCard,
                             move: moveCard
-                        ))
+                        )
                 }
 
                 if !hasSchedule && !hasAnyTime {
                     AllClearCard(day: day)
                 }
             }
-            .animation(Theme.Animation.listChange, value: settings.todayCardOrder)
-            .sensoryFeedback(.selection, trigger: settings.todayCardOrder)
+            // A card has come or gone, the last meeting ending say, and the
+            // places being shuffled are not there any more.
+            .onChange(of: shown) { if shuffle.isHeld { shuffle.finish() } }
             // Finishing the last thing swaps the cards for "All clear" rather
             // than making it appear where they were cut.
             .animation(Theme.Animation.listChange, value: hasSchedule)
@@ -350,15 +405,52 @@ struct SummaryDayPage<Headline: View>: View {
     }
 
     @ViewBuilder
-    private func todayCard(_ card: TodayCard, schedule: InlineCalendarCard) -> some View {
+    private func todayCard(_ card: TodayCard, schedule: InlineCalendarCard, now: Date) -> some View {
         switch card {
         case .schedule: schedule
-        case .anyTime: TodoListCard(todos: todos, day: day, onOpen: onOpenAnyTime)
-        case .weather: WeatherSummaryCard(forecast: weather)
+        case .anyTime: TodoListCard(todos: todos, day: day, including: focus?.todo, onOpen: onOpenAnyTime)
+        case .weather:
+            WeatherCard(
+                day: day,
+                state: weather,
+                now: now,
+                calendar: settings.calendar,
+                onAllow: onAllowWeather,
+                onRetry: onRetryWeather
+            )
         }
     }
 
-    /// Put the dragged card where `target` is, and keep the order.
+    /// A card is in hand: scroll for it when it nears the edge.
+    ///
+    /// The page and the card's offset are set together each frame. Following
+    /// the scroll view's own report of where it is would leave the card a
+    /// frame behind, shivering under the finger.
+    private func pickedUpCard() {
+        onInteract()
+        let start = scrollOffset
+        var position = start
+        var last: TimeInterval?
+        shuffleClock.run { time in
+            defer { last = time }
+            // Picked up on the first frame, held until it is let go.
+            guard let last else { return true }
+            guard shuffle.isHeld else { return false }
+            let step = shuffle.scrollSpeed(in: viewport) * min(time - last, 1.0 / 30)
+            let next = min(max(position + step, min(start, travel)), max(start, scrollEnd))
+            guard next != position else { return true }
+            position = next
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                scrollPosition.scrollTo(y: position)
+                shuffle.scroll(to: position - start)
+            }
+            return true
+        }
+    }
+
+    /// Put the moved card where `target` is, and keep the order.
     private func moveCard(_ card: TodayCard, to target: TodayCard) {
         settings.todayCardOrder = TodayCard.moving(card, to: target, in: settings.todayCardOrder)
     }
@@ -461,7 +553,7 @@ struct SummaryDayPage<Headline: View>: View {
             .accessibilityAddTraits(.isHeader)
     }
 
-    /// The glance at the day — schedule, list — that the swipe brings up.
+    /// The glance at the day — weather, schedule, list — that the swipe brings up.
     ///
     /// The cards render from local data, so they are there immediately
     /// rather than waiting on the model.
@@ -469,9 +561,11 @@ struct SummaryDayPage<Headline: View>: View {
         dayCards
         // Each card whitens with the sheet under it.
         .environment(\.cardWhiteness, sheetWhiteness)
+        .environment(\.todayFocus, focus)
         .padding(.top, 4)
         .padding(.horizontal, 16)
-        .padding(.bottom, 24)
+        // Room to scroll the last card clear of the create button.
+        .padding(.bottom, 80)
     }
 
     /// One sheet of glass holding every card, over the wallpaper.
@@ -550,6 +644,7 @@ struct SummaryDayPage<Headline: View>: View {
                         .modifier(RestingSpace(height: travel, peek: peekHeight))
                     sheet
                 }
+                .coordinateSpace(TodayFocus.content)
             }
             .scrollContentBackground(.hidden)
             // A scroll bar at rest would be a stray line on the wallpaper.
@@ -566,17 +661,20 @@ struct SummaryDayPage<Headline: View>: View {
                     offset: geometry.contentOffset.y + geometry.contentInsets.top,
                     // Already the visible height: the container excludes the
                     // status and tab bar insets.
-                    page: geometry.containerSize.height
+                    page: geometry.containerSize.height,
+                    end: geometry.contentSize.height - geometry.containerSize.height
                 )
             } action: { _, metrics in
                 scrollOffset = metrics.offset
                 pageHeight = metrics.page
+                scrollEnd = metrics.end
                 velocity.record(metrics.offset)
             }
             .onScrollPhaseChange { old, phase in
                 isDragging = phase == .interacting
                 if phase == .interacting {
                     onInteract()
+                    followUntil = 0
                     // Caught mid-snap: the finger has it now.
                     snapClock.stop()
                     isSnapping = false
@@ -596,8 +694,18 @@ struct SummaryDayPage<Headline: View>: View {
                 pulledOut
             }
             .accessibilityAction(.escape) { setRevealed(false) }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { viewport = $0 }
+            // A knock as a card comes loose, a tick for each place it passes,
+            // and a softer knock as it is put down.
+            .sensoryFeedback(trigger: shuffle.isHeld) { _, isHeld in
+                isHeld ? .impact(weight: .medium) : .impact(weight: .light, intensity: 0.6)
+            }
+            .sensoryFeedback(.selection, trigger: shuffle.order) { old, new in
+                !old.isEmpty && !new.isEmpty
+            }
         }
         .onChange(of: isPage) { _, isPage in follow(isPage: isPage) }
+        .onChange(of: focusMove, initial: true) { _, move in followFocus(move) }
         .onChange(of: revealProgress, initial: true) { _, progress in
             reveal.progress[day] = progress
         }
@@ -709,6 +817,8 @@ final class ScrollVelocityTracker {
 private struct ScrollMetrics: Equatable {
     var offset: CGFloat
     var page: CGFloat
+    /// The offset with the content scrolled to its end.
+    var end: CGFloat
 }
 
 /// Where the Today screen's own scrolling comes to rest.

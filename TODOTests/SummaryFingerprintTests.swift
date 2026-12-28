@@ -58,28 +58,16 @@ struct SummaryFingerprintTests {
         )
     }
 
+    /// A forecast for the day of `now`, which the tests below pass along.
     private func forecast(
-        temperatureMax: [Double] = [20],
-        precipitation: [Int?] = [10]
+        high: Double = 20, precipitation: Int? = 10, on now: Date = Date()
     ) -> WeatherForecast {
-        // Built by hand rather than interpolating the arrays directly: Swift's
-        // description of `[Int?]` renders as `[Optional(10)]`, which is not JSON.
-        let maxes = temperatureMax.map { "\($0)" }.joined(separator: ",")
-        let precip = precipitation.map { $0.map { "\($0)" } ?? "null" }.joined(separator: ",")
-        let json = """
-        {
-          "latitude": 1.5,
-          "longitude": 2.5,
-          "timezone": "America/New_York",
-          "daily": {
-            "time": ["2026-08-11"],
-            "temperature_2m_max": [\(maxes)],
-            "temperature_2m_min": [10.0],
-            "precipitation_probability_max": [\(precip)]
-          }
-        }
-        """
-        return try! JSONDecoder().decode(WeatherForecast.self, from: Data(json.utf8))
+        WeatherForecast(current: nil, hours: [], days: [
+            .init(
+                date: Calendar.current.startOfDay(for: now),
+                condition: .cloudy, high: high, low: 10, precipitationChance: precipitation
+            )
+        ])
     }
 
     // MARK: Todos
@@ -162,15 +150,23 @@ struct SummaryFingerprintTests {
     // MARK: Weather
 
     @Test func changingTheForecastChangesTheFingerprint() {
-        let before = SummaryFingerprint.weather(forecast(temperatureMax: [20]))
-        let after = SummaryFingerprint.weather(forecast(temperatureMax: [31]))
+        let before = SummaryFingerprint.weather(forecast(high: 20))
+        let after = SummaryFingerprint.weather(forecast(high: 31))
         #expect(before != after)
     }
 
     @Test func changingPrecipitationChangesTheFingerprint() {
-        let before = SummaryFingerprint.weather(forecast(precipitation: [10]))
-        let after = SummaryFingerprint.weather(forecast(precipitation: [90]))
+        let before = SummaryFingerprint.weather(forecast(precipitation: 10))
+        let after = SummaryFingerprint.weather(forecast(precipitation: 90))
         #expect(before != after)
+    }
+
+    /// A forecast fetched again moves by a hair every time. Writing a new
+    /// summary for that would change the headline under the user all day.
+    @Test func aHairsDifferenceDoesNotChangeTheFingerprint() {
+        let before = SummaryFingerprint.weather(forecast(high: 20.1, precipitation: 11))
+        let after = SummaryFingerprint.weather(forecast(high: 20.2, precipitation: 13))
+        #expect(before == after)
     }
 
     /// Weather arriving after a summary was generated without it has to
@@ -199,10 +195,10 @@ struct SummaryFingerprintTests {
     /// re-run the model.
     @Test func timePassingAloneDoesNotChangeTheFingerprint() async {
         let service = AISummaryService(userInfo: .init(name: "John"))
-        service.weather = forecast()
         service.reminders = .init(scheduled: [todo()], overdue: [])
 
         let morning = Date(timeIntervalSince1970: 1_754_900_000)
+        service.weather = forecast(on: morning)
         // Same slot of the day, so the instructions are identical too — only
         // the clock has moved.
         let aMinuteLater = morning.addingTimeInterval(60)

@@ -294,9 +294,9 @@ final class AppSettings {
 /// The progress bar is not one: it leads the sheet as its title. Neither is
 /// "All clear", which stands in for the cards rather than sitting among them.
 enum TodayCard: String, CaseIterable {
+    case weather
     case schedule
     case anyTime
-    case weather
 
     /// A saved order made whole: the cards it names, each once, in its
     /// order, then any it leaves out (a card added in a later version, say)

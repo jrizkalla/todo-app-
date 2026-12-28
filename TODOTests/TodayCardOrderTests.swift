@@ -14,7 +14,7 @@ struct TodayCardOrderTests {
     }
 
     @Test func cardsMissingFromTheSavedOrderGoAtTheEnd() {
-        #expect(TodayCard.order(saved: ["anyTime"]) == [.anyTime, .schedule, .weather])
+        #expect(TodayCard.order(saved: ["anyTime"]) == [.anyTime, .weather, .schedule])
     }
 
     @Test func unknownAndRepeatedNamesAreDropped() {
