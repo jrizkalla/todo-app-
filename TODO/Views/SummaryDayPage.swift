@@ -18,6 +18,8 @@ struct SummaryDayPage<Headline: View>: View {
     /// Events of both days.
     let events: [CalendarEvent]
     var weather: WeatherState = .unavailable
+    /// The weather where the day's plans are.
+    var placeWeather: [PlaceWeather] = []
     /// Where this day's card is, reported as it moves.
     let reveal: SummaryReveal
 
@@ -410,14 +412,28 @@ struct SummaryDayPage<Headline: View>: View {
         case .schedule: schedule
         case .anyTime: TodoListCard(todos: todos, day: day, including: focus?.todo, onOpen: onOpenAnyTime)
         case .weather:
-            WeatherCard(
-                day: day,
-                state: weather,
-                now: now,
-                calendar: settings.calendar,
-                onAllow: onAllowWeather,
-                onRetry: onRetryWeather
-            )
+            // One item to move about, however many places there are.
+            VStack(spacing: CardShuffle.spacing) {
+                WeatherCard(
+                    day: day,
+                    state: weather,
+                    now: now,
+                    calendar: settings.calendar,
+                    onAllow: onAllowWeather,
+                    onRetry: onRetryWeather
+                )
+                ForEach(placeWeather) { place in
+                    WeatherCard(
+                        day: day,
+                        state: .ready(place.forecast, place: place.place),
+                        now: now,
+                        calendar: settings.calendar,
+                        plan: place.plan
+                    )
+                    .transition(.opacity)
+                }
+            }
+            .animation(Theme.Animation.listChange, value: placeWeather.map(\.id))
         }
     }
 

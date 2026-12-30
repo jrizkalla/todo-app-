@@ -311,7 +311,7 @@ struct SettingsView: View {
 
             Section("Weather") {
                 Link("Forecasts by Open-Meteo", destination: OpenMeteo.website)
-                Text("Your approximate location is sent to Open-Meteo to get the forecast for your Today screen.")
+                Text("Your approximate location is sent to Open-Meteo to get the forecast for your Today screen, and so are those of places in your events and to-dos. The places are looked up with Apple Maps.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

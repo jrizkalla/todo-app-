@@ -13,6 +13,10 @@ struct UndoableAction {
     /// Shown in the toast and in the Edit menu: "Undo Complete", "Undo Move".
     let name: String
 
+    /// The to-dos this action made, if it made any — what the toast's Open
+    /// button goes to. Empty for an action on to-dos that already existed.
+    let created: [UUID]
+
     /// Put the store back the way it was. Runs on the main actor.
     fileprivate let revert: @MainActor (ModelContext) -> Void
 
@@ -21,10 +25,12 @@ struct UndoableAction {
 
     init(
         name: String,
+        created: [UUID] = [],
         revert: @escaping @MainActor (ModelContext) -> Void,
         reapply: @escaping @MainActor (ModelContext) -> Void
     ) {
         self.name = name
+        self.created = created
         self.revert = revert
         self.reapply = reapply
     }

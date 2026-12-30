@@ -17,6 +17,8 @@ struct CalendarEvent: Identifiable, Equatable, Sendable {
     /// The owning calendar's color, so events look like they do in Calendar.app.
     let colorHex: String
     let location: String?
+    /// Where that is, when it was picked from the map.
+    var coordinate: Coordinate?
     /// How to find the event again to convert it. Nil for one never saved.
     var key: EventKey?
     /// Whether it can become a to-do.
@@ -170,6 +172,15 @@ final class CalendarEventStore {
         )
     }
 
+    /// Today's and tomorrow's events, for the Today screen. Empty while the
+    /// user has calendar events off, or without access.
+    func fetchSummaryEvents(settings: AppSettings) async -> [CalendarEvent] {
+        guard settings.showCalendarEvents else { return [] }
+        let start = settings.calendar.startOfDay(for: Date())
+        guard let end = settings.calendar.date(byAdding: .day, value: 2, to: start) else { return [] }
+        return await fetchEvents(from: start, to: end, calendarIdentifiers: settings.visibleCalendars)
+    }
+
     /// The blocking half of `loadEvents`, off the main actor.
     ///
     /// Builds its own `EKEventStore`: the type is not `Sendable`, and the
@@ -230,6 +241,7 @@ final class CalendarEventStore {
             calendarTitle: event.calendar.title,
             colorHex: hexString(from: event.calendar.cgColor),
             location: event.location,
+            coordinate: event.structuredLocation?.geoLocation.map(Coordinate.init),
             key: event.eventIdentifier.map { EventKey(identifier: $0, start: event.startDate) },
             convertibility: convertibility(of: event)
         )

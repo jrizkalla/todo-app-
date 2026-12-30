@@ -336,4 +336,14 @@ struct ModelTests {
         let remaining = try context.fetch(FetchDescriptor<Todo>())
         #expect(remaining.isEmpty)
     }
+
+    /// Shown when the on-device model can't summarize the notes. Notes shorter
+    /// than the limit used to crash the app here.
+    @Test func fallbackSummaryTakesShortNotesWhole() {
+        #expect(Todo.fallbackSummary(ofNotes: "Two sets") == "Two sets")
+        #expect(Todo.fallbackSummary(ofNotes: "").isEmpty)
+
+        let long = String(repeating: "a", count: 150)
+        #expect(Todo.fallbackSummary(ofNotes: long).count == 100)
+    }
 }

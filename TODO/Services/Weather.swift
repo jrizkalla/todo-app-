@@ -47,6 +47,12 @@ final class TodoWeatherService: NSObject, ObservableObject {
     private var coordinate: Coordinate?
     private var fetchedAt: Date?
 
+    /// The forecast with where and when it is from.
+    var located: LocatedForecast? {
+        guard access == .allowed, let forecast, let coordinate, let fetchedAt else { return nil }
+        return LocatedForecast(forecast: forecast, place: place, coordinate: coordinate, fetchedAt: fetchedAt)
+    }
+
     override init() {
         access = Self.access(for: locationManager.authorizationStatus)
         super.init()
@@ -109,7 +115,7 @@ final class TodoWeatherService: NSObject, ObservableObject {
         }
     }
 
-    private static func placeName(at coordinate: Coordinate) async -> String? {
+    static func placeName(at coordinate: Coordinate) async -> String? {
         let location = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
         let item = try? await MKReverseGeocodingRequest(location: location)?.mapItems.first
         return item?.addressRepresentations?.cityName
@@ -155,12 +161,21 @@ extension TodoWeatherService: CLLocationManagerDelegate {
     }
 }
 
+/// A forecast, where it is for, and when it was fetched.
+struct LocatedForecast: Equatable {
+    var forecast: WeatherForecast
+    /// The town, when it is known.
+    var place: String?
+    var coordinate: Coordinate
+    var fetchedAt: Date
+}
+
 /// A place to within about a kilometre.
 ///
 /// Rounded because that is all a forecast needs, and it is sent to a service
 /// that has no business knowing which house the user is in. It also keeps a
 /// walk down the street from counting as a new place.
-struct Coordinate: Codable, Equatable {
+nonisolated struct Coordinate: Codable, Hashable, Sendable {
     let latitude: Double
     let longitude: Double
 
@@ -171,6 +186,12 @@ struct Coordinate: Codable, Equatable {
 
     init(_ location: CLLocation) {
         self.init(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude)
+    }
+
+    /// In metres.
+    func distance(to other: Coordinate) -> CLLocationDistance {
+        CLLocation(latitude: latitude, longitude: longitude)
+            .distance(from: CLLocation(latitude: other.latitude, longitude: other.longitude))
     }
 }
 
@@ -246,6 +267,7 @@ enum OpenMeteo {
     /// The reply: a list per quantity, matched up by position. Any value can
     /// be missing, and a list can come up short.
     private struct Response: Decodable {
+        let timezone: String?
         let current: Current?
         let hourly: Hourly
         let daily: Daily
@@ -315,7 +337,8 @@ enum OpenMeteo {
                         windGusts: daily.wind_gusts_10m_max?.value(at: index),
                         windDirection: daily.wind_direction_10m_dominant?.value(at: index)
                     )
-                }
+                },
+                timeZone: timezone.flatMap(TimeZone.init(identifier:))
             )
         }
     }

@@ -236,6 +236,7 @@ struct CalendarConverterTests {
         // The alert already past is not one to set again.
         #expect(todo.reminderList.map(\.fireDate) == [original.start.addingTimeInterval(-600)])
         #expect(stack.toast?.name == "Convert to To-Do")
+        #expect(stack.toast?.created == [uuid])
 
         stack.undo(in: converter.store.context)
         #expect(try todos(converter).isEmpty)

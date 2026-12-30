@@ -16,6 +16,10 @@ struct UndoToast: View {
     @State private var undoStack = UndoStack.shared
     @Environment(\.modelContext) private var context
 
+    /// Go to the to-dos the action created. Handed in by the window the toast
+    /// is drawn in, so Open moves that window and no other.
+    var onOpen: ([UUID]) -> Void = { _ in }
+
     /// How long the offer stands before it fades on its own.
     private static let duration: Duration = .seconds(4)
 
@@ -24,18 +28,12 @@ struct UndoToast: View {
         // from the keyboard on a Mac with a Catalyst-style window also clears
         // whatever the toast was offering.
         if let action = undoStack.toast {
-            HStack(spacing: 12) {
-                Text(action.name)
-                    .font(.callout)
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-
-                Button("Undo") {
-                    undoStack.undo(in: context)
-                }
-                .font(.callout.weight(.semibold))
-                .buttonStyle(.plain)
-                .foregroundStyle(Color.accentColor)
+            // Between the create button and the opposite edge there is not
+            // always room for a long name and two worded buttons, so Open
+            // gives up its word before the name is cut short.
+            ViewThatFits(in: .horizontal) {
+                offer(action, opensWithSymbol: false)
+                offer(action, opensWithSymbol: true)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 11)
@@ -71,13 +69,55 @@ struct UndoToast: View {
             .accessibilityLabel("\(action.name). Double tap Undo to reverse it.")
         }
     }
+
+    private func offer(_ action: UndoableAction, opensWithSymbol: Bool) -> some View {
+        HStack(spacing: 12) {
+            Text(action.name)
+                .font(.callout)
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+
+            Group {
+                Button("Undo") {
+                    undoStack.undo(in: context)
+                }
+
+                if !action.created.isEmpty {
+                    Button {
+                        undoStack.dismissToast()
+                        onOpen(action.created)
+                    } label: {
+                        if opensWithSymbol {
+                            Image(systemName: "arrow.right.circle.fill")
+                        } else {
+                            Text("Open")
+                        }
+                    }
+                    .accessibilityLabel("Open")
+                    .accessibilityHint(
+                        action.created.count == 1
+                            ? "Goes to the new to-do"
+                            : "Shows the new to-dos in Recently Added"
+                    )
+                }
+            }
+            .font(.callout.weight(.semibold))
+            .buttonStyle(.plain)
+            .foregroundStyle(Color.accentColor)
+            .lineLimit(1)
+            .fixedSize()
+        }
+    }
 }
 
 extension View {
     /// Float the undo offer above this view, clear of the tab bar and of the
     /// multi-select bar.
-    func undoToast() -> some View {
-        modifier(UndoToastPlacement())
+    ///
+    /// - Parameter onOpen: goes to the to-dos with these ids, for an action
+    ///   that created some.
+    func undoToast(onOpen: @escaping ([UUID]) -> Void) -> some View {
+        modifier(UndoToastPlacement(onOpen: onOpen))
     }
 }
 
@@ -87,6 +127,8 @@ extension View {
 /// it covered the tab bar, clearing a deadline and then tapping a tab put the
 /// deadline straight back.
 private struct UndoToastPlacement: ViewModifier {
+    let onOpen: ([UUID]) -> Void
+
     @State private var multiSelect = MultiSelectPresence.shared
 
     /// How far the toast sits above whatever is under it.
@@ -108,7 +150,7 @@ private struct UndoToastPlacement: ViewModifier {
 
     func body(content: Content) -> some View {
         content.overlay(alignment: .bottom) {
-            UndoToast()
+            UndoToast(onOpen: onOpen)
                 .padding(.horizontal, sideClearance)
                 .padding(.bottom, bottomClearance)
                 .animation(Theme.Animation.panel, value: bottomClearance)

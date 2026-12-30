@@ -163,6 +163,7 @@ struct TodoStore {
         UndoStack.shared.record(
             UndoableAction(
                 name: "Duplicate",
+                created: [copyID],
                 revert: { context in
                     let store = TodoStore(context: context)
                     guard let live = TodoQueries.todo(uuid: copyID, in: context) else { return }

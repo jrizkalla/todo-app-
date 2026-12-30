@@ -460,6 +460,7 @@ struct BrainDumpTests {
             StagedTodo(id: UUID(), title: "Two"),
         ])
         #expect(UndoStack.shared.undoActionName == "Add 2 To-Dos")
+        #expect(UndoStack.shared.toast?.created == created.map(\.uuid))
 
         UndoStack.shared.undo(in: context)
         for todo in created {

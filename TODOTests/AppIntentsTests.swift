@@ -125,6 +125,42 @@ struct AppIntentsTests {
         #expect(IntentNavigation.destination(for: subtask, now: now) == .today)
     }
 
+    /// What the undo toast's Open button does after something is created.
+    @Test func openingWhatWasJustCreated() throws {
+        let (store, context) = try makeStore()
+        let space = store.createSpace(name: "Work")
+        let filed = store.createTodo(title: "Expenses", space: space)
+        let other = store.createTodo(title: "Unsorted")
+        let project = store.createTodo(title: "Launch", isProject: true)
+
+        let one = try #require(IntentNavigation.landing(forCreated: [filed.uuid], in: context, now: now))
+        #expect(one.list == .space(space.uuid))
+        #expect(one.todo?.uuid == filed.uuid)
+
+        let several = try #require(
+            IntentNavigation.landing(forCreated: [filed.uuid, other.uuid], in: context, now: now)
+        )
+        #expect(several.list == .recentlyAdded)
+        #expect(several.todo == nil)
+
+        let asList = try #require(IntentNavigation.landing(forCreated: [project.uuid], in: context, now: now))
+        #expect(asList.list == .project(project.uuid))
+        #expect(asList.todo == nil)
+
+        #expect(IntentNavigation.landing(forCreated: [UUID()], in: context, now: now) == nil)
+    }
+
+    @Test func openingANewRepeatingTodoOpensItsOccurrence() throws {
+        let (store, context) = try makeStore()
+        let todo = store.createTodo(title: "Stretch", assignedDate: calendar.startOfDay(for: Date()))
+        store.setRecurrence(RecurrenceRule(mode: .onSchedule, frequency: .daily, interval: 1), on: todo)
+        let occurrence = try #require(todo.currentRecurrenceInstance)
+
+        let landing = try #require(IntentNavigation.landing(forCreated: [todo.uuid], in: context))
+        #expect(landing.todo?.uuid == occurrence.uuid)
+        #expect(landing.list == .today)
+    }
+
     @Test func navigatorAnswersARequestOnce() {
         let navigator = IntentNavigator()
         let id = UUID()

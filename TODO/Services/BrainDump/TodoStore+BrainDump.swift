@@ -24,6 +24,7 @@ extension TodoStore {
         UndoStack.shared.record(
             UndoableAction(
                 name: items.count == 1 ? "Add To-Do" : "Add \(items.count) To-Dos",
+                created: ids.value,
                 revert: { context in
                     for uuid in ids.value {
                         guard let todo = TodoQueries.todo(uuid: uuid, in: context) else { continue }

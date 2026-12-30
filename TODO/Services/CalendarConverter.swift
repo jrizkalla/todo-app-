@@ -293,6 +293,7 @@ struct CalendarConverter {
         UndoStack.shared.record(
             UndoableAction(
                 name: "Convert to To-Do",
+                created: [uuid],
                 revert: { context in
                     guard let draft = record.draft else { return }
                     do {

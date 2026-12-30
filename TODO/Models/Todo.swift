@@ -627,11 +627,14 @@ extension Todo {
 
 
 extension Todo {
+    /// Write `notesSummary` from the notes with the on-device model, falling
+    /// back to the start of the notes when the model can't answer.
+    @MainActor
     func summarizeNotes() async {
         let title = title
         let notes = notes
-        guard notes.trimmingCharacters(in: .whitespacesAndNewlines).count > 0 else {
-            self.notesSummary = ""
+        guard !notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            notesSummary = ""
             return
         }
         notesSummary = "summarizing notes..."
@@ -644,18 +647,17 @@ extension Todo {
                                     Title: \(title)
                                     Notes: \(notes)
                                     """)
-            let responseText = String(response.content.trimmingPrefix(/\s*-\s*/))
-            print("Response: \(responseText)")
-            Task { @MainActor in
-                notesSummary = responseText
-            }
+            notesSummary = String(response.content.trimmingPrefix(/\s*-\s*/))
         } catch {
             print(error)
-            Task { @MainActor in
-                notesSummary = notes.substring(to: notes.index(notes.startIndex, offsetBy: 100, limitedBy: notes.endIndex)!)
-            }
+            notesSummary = Self.fallbackSummary(ofNotes: notes)
         }
-        
+    }
+
+    /// The first 100 characters of `notes`, or all of them when there are
+    /// fewer — which is most notes.
+    static func fallbackSummary(ofNotes notes: String) -> String {
+        String(notes.prefix(100))
     }
 }
 

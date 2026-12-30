@@ -18,6 +18,7 @@ struct AISummaryView : View {
     @Environment(\.modelContext) private var context
     @Environment(\.scenePhase) private var scenePhase
     @StateObject var weatherService = TodoWeatherService.shared
+    @State private var placeWeather = PlaceWeatherService.shared
     @StateObject var aiSummaryService = AISummaryService(userInfo: .default)
     @State var summary: AISummary?
     /// Shared with the calendar for its access and its count of writes. The
@@ -26,6 +27,8 @@ struct AISummaryView : View {
     @State private var eventStore = CalendarEventStore.shared
     /// Today's and tomorrow's events.
     @State private var events: [CalendarEvent] = []
+    /// Whether `events` has been filled yet, if only with nothing.
+    @State private var hasLoadedEvents = false
 
     /// The day on screen. Written by the swipe and by `settleArrival`.
     @State private var day: SummaryDay? = .today
@@ -146,7 +149,10 @@ struct AISummaryView : View {
     /// Access is only requested if the user has turned calendar events on, so
     /// the summary never prompts for a permission the feature does not use.
     private func loadEvents() async {
-        defer { settleArrival() }
+        defer {
+            settleArrival()
+            if !Task.isCancelled { hasLoadedEvents = true }
+        }
         guard settings.showCalendarEvents else {
             events = []
             return
@@ -155,16 +161,18 @@ struct AISummaryView : View {
             guard await eventStore.requestAccess() else { return }
         }
 
-        let calendar = settings.calendar
-        let start = calendar.startOfDay(for: Date())
-        guard let end = calendar.date(byAdding: .day, value: 2, to: start) else { return }
-
-        let loaded = await eventStore.fetchEvents(
-            from: start, to: end, calendarIdentifiers: settings.visibleCalendars
-        )
+        let loaded = await eventStore.fetchSummaryEvents(settings: settings)
         // Replaced by a newer load, which will bring its own.
         guard !Task.isCancelled else { return }
         events = loaded
+    }
+
+    /// Everything the weather elsewhere is worked out from. `nil` until the
+    /// events are in: without them, the cards loaded at launch would go and
+    /// come back.
+    private var plans: PlaceWeatherService.Plans? {
+        guard hasLoadedEvents else { return nil }
+        return .init(todos: todos, events: events, home: weatherService.located, calendar: settings.calendar)
     }
 
     // MARK: Headline
@@ -206,6 +214,7 @@ struct AISummaryView : View {
             todos: todos,
             events: events,
             weather: weatherService.state,
+            placeWeather: placeWeather.places[day] ?? [],
             reveal: reveal,
             focus: day == .today ? focus : nil,
             isPage: $isPage,
@@ -282,6 +291,13 @@ struct AISummaryView : View {
                 weatherService.refresh()
                 try? await Task.sleep(for: .seconds(TodoWeatherService.refreshInterval))
             }
+        }
+        .task(id: plans) {
+            // Titles change a letter at a time, and events and forecast arrive
+            // one after the other.
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled, let plans else { return }
+            await placeWeather.load(plans, calendar: settings.calendar)
         }
         .onChange(of: weatherService.forecast) {
             Task { await refreshSummary() }

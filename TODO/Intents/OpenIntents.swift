@@ -1,6 +1,7 @@
 import AppIntents
 import Foundation
 import Observation
+import SwiftData
 
 /// "Open *the dentist* in TODO", and what a tap on a Spotlight result runs.
 ///
@@ -88,6 +89,29 @@ final class IntentNavigator {
 /// work is placed by date. A subtask of an unfiled to-do is placed by its
 /// top-level ancestor, since that is the row it is drawn under.
 enum IntentNavigation {
+    /// Where to go to see to-dos that were just created, and the one to open
+    /// there. `nil` once none of them exist any more.
+    ///
+    /// One is opened in the list it lives in. Several may be spread over as
+    /// many lists, so they are shown together in Recently Added.
+    static func landing(
+        forCreated ids: [UUID],
+        in context: ModelContext,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> (list: ListDestination, todo: Todo?)? {
+        let todos = ids.compactMap { TodoQueries.todo(uuid: $0, in: context) }
+        guard let first = todos.first else { return nil }
+        guard todos.count == 1 else { return (.recentlyAdded, nil) }
+
+        // A repeating to-do is drawn as its current occurrence, not as the
+        // template that was created to hold its schedule.
+        let shown = first.currentRecurrenceInstance ?? first
+        let list = destination(for: shown, now: now, calendar: calendar)
+        // A project is its own list, so it opens as one.
+        return (list, shown.isProject ? nil : shown)
+    }
+
     static func destination(
         for todo: Todo,
         now: Date = Date(),

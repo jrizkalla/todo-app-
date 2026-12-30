@@ -13,6 +13,8 @@ struct WeatherForecast: Codable, Equatable {
     var current: Moment?
     var hours: [Moment]
     var days: [Day]
+    /// The clocks where the weather is, which its hours are shown by.
+    var timeZone: TimeZone?
 
     /// The weather at one time: now, or one hour of the forecast.
     struct Moment: Codable, Equatable {
@@ -79,7 +81,11 @@ extension WeatherForecast {
         case .today:
             return Array(hours.filter { $0.date > now }.prefix(count))
         case .tomorrow:
-            let start = day.start(now: now, calendar: calendar)
+            var calendar = calendar
+            let dayStart = day.start(now: now, calendar: calendar)
+            // Seven in the morning there, not here.
+            if let timeZone { calendar.timeZone = timeZone }
+            let start = self.day(startingAt: dayStart)?.date ?? dayStart
             return (0..<count).compactMap { index in
                 guard let time = calendar.date(bySettingHour: 7 + index * 3, minute: 0, second: 0, of: start)
                 else { return nil }

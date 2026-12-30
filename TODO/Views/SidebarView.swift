@@ -18,8 +18,11 @@ struct SidebarCreation: Equatable {
 /// dragged, and the new order is written back to `sortIndex`.
 struct SidebarView: View {
     @Binding var selection: ListDestination?
-    /// Opening a search result means opening its detail page, which is the
-    /// detail column's business — hence the binding up to `RootView`.
+    /// What this column has open: a search result's page, or a project's.
+    ///
+    /// Held by `RootView`, which needs to know when a page covers the sidebar
+    /// and to close it. It must be a binding nothing else presents from — see
+    /// `RootView.sidebarTodo`.
     @Binding var selectedTodo: Todo?
     /// Set by the create button's menu; answered and cleared here, since the
     /// sidebar is where the new space or project appears.
@@ -58,15 +61,8 @@ struct SidebarView: View {
 
     /// The project whose editor this column is showing, on macOS.
     ///
-    /// Deliberately *not* `selectedTodo`. That binding is shared with the list,
-    /// which anchors a popover of its own to the same to-do whenever the list
-    /// it is showing is that project — and two popovers bound to one value
-    /// present neither, so Edit Project… did nothing precisely when the user
-    /// was already inside the project they right-clicked. Sidebar-local state
-    /// gives this column a presentation the list cannot collide with.
-    ///
-    /// iOS is unaffected and keeps using the shared binding: there the editor
-    /// is a pushed page, and one stack can only show one of them anyway.
+    /// A popover anchored to the project's row, where iOS pushes a page from
+    /// `selectedTodo` instead.
     @State private var editingProject: Todo?
 
     /// A project the create button just made, while its editor is still open.
@@ -126,12 +122,9 @@ struct SidebarView: View {
             }
         }
         .navigationTitle("Lists")
-        // The editor has to be presentable from *this* column. `RootView`
-        // attaches its `navigationDestination` to the detail column's stack,
-        // which is a different stack from the one the sidebar is in — so a
-        // to-do named from here (Edit Project…, or a search result) set the
-        // binding and then nothing opened. On macOS this is a no-op: there the
-        // editor is a popover anchored to the project row itself.
+        // The editor has to be presentable from *this* column, whose stack is
+        // not the detail column's. On macOS this is a no-op: there the editor
+        // is a popover anchored to the project row itself.
         .todoDetailDestination(selection: $selectedTodo)
         .toolbar {
             Button {

@@ -64,6 +64,13 @@ struct RootView: View {
     }
 
     @State private var selectedTodo: Todo?
+    /// The to-do or project whose page the Lists sidebar opened: a search
+    /// result, a new project, or Edit Project….
+    ///
+    /// Kept apart from `selectedTodo` because the list beside or behind the
+    /// sidebar presents that one. With both columns presenting one binding, the
+    /// page opened and closed again at once.
+    @State private var sidebarTodo: Todo?
     /// The to-do open from the Calendar tab, kept apart from `selectedTodo`.
     ///
     /// The calendar presents its editor as a sheet, and a sheet is not
@@ -216,7 +223,7 @@ struct RootView: View {
             // The undo offer floats above whatever tab is open: the action that
             // raised it has usually just taken a row off the screen the user was
             // looking at, so it cannot belong to the list that lost it.
-            .undoToast()
+            .undoToast(onOpen: openCreated)
             .calendarWriteErrorAlert()
             // Cmd+N on the Today tab, which draws no list of its own to answer
             // it. Every other tab has a surface that creates into itself — see
@@ -260,19 +267,50 @@ struct RootView: View {
         switch intentNavigator.take() {
         case .todo(let id):
             guard let todo = TodoQueries.todo(uuid: id, in: context) else { return }
-            show(IntentNavigation.destination(for: todo))
-            selectedTodo = todo.isProject ? nil : todo
+            show(IntentNavigation.destination(for: todo), opening: todo.isProject ? nil : todo)
         case .space(let id):
-            show(.space(id))
-            selectedTodo = nil
+            show(.space(id), opening: nil)
         case nil:
             break
+        }
+    }
+
+    /// Answer the toast's Open button: go to what was just created.
+    private func openCreated(_ ids: [UUID]) {
+        guard let landing = IntentNavigation.landing(
+            forCreated: ids, in: context, calendar: settings.calendar
+        ) else { return }
+        createExpansion = .none
+        show(landing.list, opening: landing.todo)
+    }
+
+    /// Show `destination` with `todo`'s page open over it, or no page at all.
+    ///
+    /// When the Lists tab has to swap one list for another, the page waits for
+    /// the new list to be in place: the swap replaces the whole column, and a
+    /// page asked for in the same moment went with the old one.
+    private func show(_ destination: ListDestination, opening todo: Todo?) {
+        let previousList = windowState.list
+        show(destination)
+        guard let todo, windowState.tab == .lists, previousList != destination else {
+            selectedTodo = todo
+            return
+        }
+        selectedTodo = nil
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(550))
+            // Gone elsewhere in the meantime, or deleted.
+            guard windowState.tab == .lists, windowState.list == destination,
+                  selectedTodo == nil, !todo.isDeleted, todo.modelContext != nil
+            else { return }
+            selectedTodo = todo
         }
     }
 
     /// Put `destination` on screen in this window, wherever it is reachable,
     /// closing anything pushed on top of it there.
     private func show(_ destination: ListDestination) {
+        sidebarTodo = nil
         if destination == .inbox, showsInboxTab {
             listNavigator(for: .inbox).popToRoot()
             windowState.tab = .inbox
@@ -341,7 +379,7 @@ struct RootView: View {
     /// cover is the point.
     private func reveal(_ id: UUID, in destination: ListDestination) {
         let tab = windowState.tab
-        let wasCovered = selectedTodo != nil || !listNavigator(for: tab).path.isEmpty
+        let wasCovered = selectedTodo != nil || sidebarTodo != nil || !listNavigator(for: tab).path.isEmpty
         selectedTodo = nil
         createExpansion = .none
         show(destination)
@@ -444,7 +482,7 @@ struct RootView: View {
         #if os(iOS)
         windowState.tab == .lists
             && windowState.list == nil
-            && selectedTodo == nil
+            && sidebarTodo == nil
             && horizontalSizeClass == .compact
         #else
         false
@@ -634,6 +672,9 @@ struct RootView: View {
             // produce a duplicate.
             RecurrenceEngine(context: context).generateDueInstances()
 
+            // The app opened again, as far as the user is concerned.
+            PlaceWeatherService.shared.preload(context: context, settings: settings)
+
             // And a *week* can turn over while it is backgrounded, which is the
             // only moment week plans need anything done to them. Idempotent for
             // the same reason: the sweep clears the anchor it acted on, so a
@@ -704,7 +745,7 @@ struct RootView: View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             SidebarView(
                 selection: listSelection,
-                selectedTodo: $selectedTodo,
+                selectedTodo: $sidebarTodo,
                 creation: $sidebarCreation
             )
                 #if os(iOS)
@@ -792,6 +833,9 @@ struct RootView: View {
         // an instance due today has to exist by the time Today renders, or the
         // user sees an empty list that fills in a moment later.
         RecurrenceEngine(context: context).generateDueInstances()
+
+        // Ready for the Today screen, whichever tab the app opens on.
+        PlaceWeatherService.shared.preload(context: context, settings: settings)
 
         // Then settle up last week's plans — but only once iCloud has been
         // heard from, so not in line with the rest of this. A to-do whose week

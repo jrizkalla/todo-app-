@@ -16,6 +16,8 @@ struct WeatherCard: View {
     let state: WeatherState
     var now = Date()
     var calendar: Calendar = .current
+    /// What the user has planned there, on a card for somewhere they are not.
+    var plan: String?
     /// Tapping the button that asks for the user's location.
     var onAllow: () -> Void = {}
     /// Tapping the button to try again.
@@ -84,12 +86,19 @@ struct WeatherCard: View {
                 VStack(alignment: .leading, spacing: 0) {
                     // As the other cards' titles are.
                     HStack(spacing: 7) {
-                        Image(systemName: "location.fill")
+                        Image(systemName: plan == nil ? "location.fill" : "mappin.and.ellipse")
                             .foregroundStyle(Color.accentColor)
                         Text(shown.place ?? "Weather")
                             .lineLimit(1)
                     }
                     .font(.subheadline.weight(.semibold))
+                    if let plan {
+                        Text(plan)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .padding(.top, 2)
+                    }
                     temperature(shown)
                 }
 
@@ -140,7 +149,7 @@ struct WeatherCard: View {
         let condition = (shown.current?.condition ?? shown.day.condition)
             .title(isDaylight: shown.current?.isDaylight ?? true)
         let range = "High \(WeatherFormat.degrees(shown.day.high)), low \(WeatherFormat.degrees(shown.day.low))"
-        let place = shown.place.map { " in \($0)" } ?? ""
+        let place = (shown.place.map { " in \($0)" } ?? "") + (plan.map { ", for \($0)" } ?? "")
         if let current = shown.current {
             return "Weather\(place). \(WeatherFormat.degrees(current.temperature)), \(condition). \(range)."
         }
@@ -153,7 +162,7 @@ struct WeatherCard: View {
         HStack(alignment: .top, spacing: 0) {
             ForEach(hours, id: \.date) { hour in
                 VStack(spacing: 6) {
-                    Text(hour.date, format: .dateTime.hour())
+                    Text(hour.date.formatted(hourFormat))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                     VStack(spacing: 1) {
@@ -177,13 +186,21 @@ struct WeatherCard: View {
                 .minimumScaleFactor(0.7)
                 .frame(maxWidth: .infinity)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text(hour.date, format: .dateTime.hour()))
+                .accessibilityLabel(hour.date.formatted(hourFormat))
                 .accessibilityValue(
                     "\(WeatherFormat.degrees(hour.temperature)), \(hour.condition.title(isDaylight: hour.isDaylight))"
                         + (showsChance(hour) ? ", \(hour.precipitationChance ?? 0)% chance of rain" : "")
                 )
             }
         }
+    }
+
+    /// By the clocks where the weather is. For `formatted` only: `Text` puts
+    /// the device's time zone in place of the format's.
+    private var hourFormat: Date.FormatStyle {
+        var zone: TimeZone?
+        if case .ready(let forecast, _) = state { zone = forecast.timeZone }
+        return Date.FormatStyle(timeZone: zone ?? calendar.timeZone).hour()
     }
 
     /// A slim chance on every hour is noise.
