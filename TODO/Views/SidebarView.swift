@@ -18,12 +18,12 @@ struct SidebarCreation: Equatable {
 /// dragged, and the new order is written back to `sortIndex`.
 struct SidebarView: View {
     @Binding var selection: ListDestination?
-    /// What this column has open: a search result's page, or a project's.
-    ///
-    /// Held by `RootView`, which needs to know when a page covers the sidebar
-    /// and to close it. It must be a binding nothing else presents from — see
-    /// `RootView.sidebarTodo`.
+    /// Set to open a to-do's page: a search result's, or a project's. Which
+    /// column shows it is `RootView`'s business.
     @Binding var selectedTodo: Todo?
+    /// The page pushed over this column. It must be a binding nothing else
+    /// presents from — see `RootView.sidebarTodo`.
+    var pushedTodo: Binding<Todo?> = .constant(nil)
     /// Set by the create button's menu; answered and cleared here, since the
     /// sidebar is where the new space or project appears.
     var creation: Binding<SidebarCreation?> = .constant(nil)
@@ -122,10 +122,10 @@ struct SidebarView: View {
             }
         }
         .navigationTitle("Lists")
-        // The editor has to be presentable from *this* column, whose stack is
-        // not the detail column's. On macOS this is a no-op: there the editor
+        // On a phone the editor has to be presentable from *this* column, whose
+        // stack is not the detail column's. On macOS this is a no-op: there the editor
         // is a popover anchored to the project row itself.
-        .todoDetailDestination(selection: $selectedTodo)
+        .todoDetailDestination(selection: pushedTodo)
         .toolbar {
             Button {
                 isShowingSettings = true

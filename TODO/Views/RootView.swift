@@ -63,13 +63,24 @@ struct RootView: View {
         Binding(get: { windowState.list }, set: { windowState.list = $0 })
     }
 
+    /// Where a to-do opened from the sidebar goes: over the sidebar on a
+    /// phone, and over the list beside it where there is one.
+    private var sidebarSelection: Binding<Todo?> {
+        #if os(iOS)
+        horizontalSizeClass == .compact ? $sidebarTodo : $selectedTodo
+        #else
+        $selectedTodo
+        #endif
+    }
+
     @State private var selectedTodo: Todo?
-    /// The to-do or project whose page the Lists sidebar opened: a search
-    /// result, a new project, or Edit Project….
+    /// The to-do or project whose page is pushed over the Lists sidebar, where
+    /// the sidebar is a screen of its own: a search result, a new project, or
+    /// Edit Project….
     ///
-    /// Kept apart from `selectedTodo` because the list beside or behind the
-    /// sidebar presents that one. With both columns presenting one binding, the
-    /// page opened and closed again at once.
+    /// Kept apart from `selectedTodo` because the list behind the sidebar
+    /// presents that one. With both columns presenting one binding, the page
+    /// opened and closed again at once.
     @State private var sidebarTodo: Todo?
     /// The to-do open from the Calendar tab, kept apart from `selectedTodo`.
     ///
@@ -745,7 +756,8 @@ struct RootView: View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             SidebarView(
                 selection: listSelection,
-                selectedTodo: $sidebarTodo,
+                selectedTodo: sidebarSelection,
+                pushedTodo: $sidebarTodo,
                 creation: $sidebarCreation
             )
                 #if os(iOS)
