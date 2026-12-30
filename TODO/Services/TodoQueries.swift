@@ -392,6 +392,19 @@ enum TodoQueries {
         }
     }
 
+    /// To-dos planned for the week starting at `weekStart`, including by a
+    /// device that starts its weeks on another day. See
+    /// `WeekMath.startOfWeek(forAnchor:)`.
+    private static func anchoredToWeek(
+        starting weekStart: Date, calendar: Calendar
+    ) -> Predicate<Todo> {
+        let nextStart = WeekMath.endOfWeek(startingAt: weekStart, calendar: calendar)
+        return anchoredBetween(
+            WeekMath.earliestAnchor(forWeekStarting: weekStart, calendar: calendar),
+            WeekMath.earliestAnchor(forWeekStarting: nextStart, calendar: calendar)
+        )
+    }
+
     /// To-dos whose week anchor falls in the half-open span `start..<end`.
     ///
     /// A *range* rather than an equality against one computed anchor, and that
@@ -594,10 +607,7 @@ enum TodoQueries {
             ? datedBefore(weekEnd)
             : datedBetween(week.start, weekEnd)
         let thisWeekAnchor = WeekMath.anchor(for: .thisWeek, now: now, calendar: calendar)
-        let anchored = anchoredBetween(
-            thisWeekAnchor,
-            WeekMath.endOfWeek(startingAt: thisWeekAnchor, calendar: calendar)
-        )
+        let anchored = anchoredToWeek(starting: thisWeekAnchor, calendar: calendar)
         // And the same asymmetry: the backward reach is for overdue work, not
         // for the archive. Completed items are held to the week itself.
         //
@@ -641,10 +651,7 @@ enum TodoQueries {
         let focus = notHiddenByFocus
         let state = unresolvedUnless(includeResolved)
         let nextWeekAnchor = WeekMath.anchor(for: .nextWeek, now: now, calendar: calendar)
-        let anchored = anchoredBetween(
-            nextWeekAnchor,
-            WeekMath.endOfWeek(startingAt: nextWeekAnchor, calendar: calendar)
-        )
+        let anchored = anchoredToWeek(starting: nextWeekAnchor, calendar: calendar)
         let template = notATemplate
 
         var descriptor = FetchDescriptor<Todo>(

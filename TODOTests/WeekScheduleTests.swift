@@ -483,6 +483,79 @@ struct WeekScheduleTests {
         #expect(!todo.isNew)
     }
 
+    // MARK: Devices that disagree about the week
+
+    /// The same calendar with a chosen week start and time zone, standing in
+    /// for another device: neither setting syncs between them.
+    private func device(weekStart: Int, zone: String = "America/Denver") -> Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.firstWeekday = weekStart
+        calendar.timeZone = TimeZone(identifier: zone)!
+        return calendar
+    }
+
+    /// The sync bug: a device whose week starts on Sunday plans something for
+    /// This Week, and one whose week starts on Monday sees Sunday's date, reads
+    /// it as last week, and sweeps the plan into overdue on every device.
+    ///
+    /// Every pairing of week starts, and a device carried across time zones,
+    /// has to read a plan as the week it was made for.
+    @Test(arguments: [
+        (1, "America/Denver", 2, "America/Denver"),
+        (2, "America/Denver", 1, "America/Denver"),
+        (1, "America/Denver", 1, "America/Los_Angeles"),
+        (2, "America/Denver", 2, "Europe/London"),
+        (1, "Europe/London", 2, "America/Los_Angeles"),
+        (2, "America/Los_Angeles", 1, "Asia/Tokyo"),
+    ])
+    func aPlanReadsAsTheSameWeekOnAnotherDevice(
+        writerStart: Int, writerZone: String, readerStart: Int, readerZone: String
+    ) throws {
+        let writer = device(weekStart: writerStart, zone: writerZone)
+        let reader = device(weekStart: readerStart, zone: readerZone)
+        let context = try makeContext()
+
+        for (schedule, destination) in [
+            (WeekSchedule.thisWeek, ListDestination.thisWeek), (.nextWeek, .nextWeek),
+        ] {
+            let todo = Todo(title: schedule.label)
+            context.insert(todo)
+            todo.scheduleForWeek(schedule, now: wednesday, calendar: writer)
+            try context.save()
+
+            #expect(todo.weekSchedule(now: wednesday, calendar: reader) == schedule)
+            #expect(!todo.hasExpiredWeekSchedule(now: wednesday, calendar: reader))
+            let listed = TodoQueries.todos(
+                for: destination, in: context, calendar: reader, now: wednesday
+            )
+            #expect(listed.map(\.title) == [schedule.label])
+        }
+
+        #expect(WeekScheduleRollover.run(in: context, now: wednesday, calendar: reader).isEmpty)
+    }
+
+    /// And once that week really has ended, the plan is still swept, onto the
+    /// last night of the week it was made for as this device counts it.
+    @Test(arguments: [(1, 2), (2, 1)])
+    func anotherDevicesPlanIsStillSweptWhenItsWeekEnds(writerStart: Int, readerStart: Int) throws {
+        let reader = device(weekStart: readerStart)
+        let context = try makeContext()
+        let todo = Todo(title: "Slipped")
+        context.insert(todo)
+        todo.scheduleForWeek(.thisWeek, now: wednesday, calendar: device(weekStart: writerStart))
+
+        let nextWednesday = calendar.date(byAdding: .day, value: 7, to: wednesday)!
+        let swept = WeekScheduleRollover.run(in: context, now: nextWednesday, calendar: reader)
+
+        #expect(swept.map(\.title) == ["Slipped"])
+        let assigned = try #require(todo.assignedDate)
+        let currentWeekStart = WeekMath.startOfWeek(containing: nextWednesday, calendar: reader)
+        #expect(reader.isDate(
+            assigned,
+            inSameDayAs: reader.date(byAdding: .day, value: -1, to: currentWeekStart)!
+        ))
+    }
+
     // MARK: Rollover and iCloud
 
     /// The sync bug: this device slept through the week boundary, another one

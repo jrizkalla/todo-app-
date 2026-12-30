@@ -107,6 +107,37 @@ enum WeekMath {
             ?? current.addingTimeInterval(Double(schedule.weekOffset) * 7 * 24 * 3600)
     }
 
+    /// How far before a week's first day an anchor may fall and still name it.
+    ///
+    /// Two days covers a Sunday start read by a Monday one (a day) plus the
+    /// widest realistic move between time zones (most of another).
+    static let anchorSlackDays = 2
+
+    /// The first day of the week an anchor names, as *this* device counts weeks.
+    ///
+    /// Use this rather than `startOfWeek(containing:)` for a stored anchor. An
+    /// anchor is midnight on the first day of a week by the week-start setting
+    /// and time zone of whichever device wrote it, and neither syncs. Sunday
+    /// the 27th, written by a device whose weeks start on Sunday, is the last
+    /// day of the *previous* week to one whose weeks start on Monday; taken
+    /// literally there, everything planned for this week had already expired,
+    /// and the rollover swept it into overdue on every device.
+    static func startOfWeek(forAnchor anchor: Date, calendar: Calendar? = nil) -> Date {
+        let calendar = calendar ?? appCalendar
+        let inside = calendar.date(byAdding: .day, value: anchorSlackDays, to: anchor) ?? anchor
+        return startOfWeek(containing: inside, calendar: calendar)
+    }
+
+    /// The earliest anchor that names the week starting at `weekStart`.
+    ///
+    /// The same rule as `startOfWeek(forAnchor:)`, for predicates that can only
+    /// compare the stored date: the anchors naming a week run from this for it
+    /// up to, and not including, this for the week after.
+    static func earliestAnchor(forWeekStarting weekStart: Date, calendar: Calendar? = nil) -> Date {
+        let calendar = calendar ?? appCalendar
+        return calendar.date(byAdding: .day, value: -anchorSlackDays, to: weekStart) ?? weekStart
+    }
+
     /// What an anchor *means* right now, or nil if it means neither.
     ///
     /// Nil covers both directions: a week that has already ended (which the
@@ -119,7 +150,7 @@ enum WeekMath {
         calendar: Calendar? = nil
     ) -> WeekSchedule? {
         let calendar = calendar ?? appCalendar
-        let anchorStart = startOfWeek(containing: anchor, calendar: calendar)
+        let anchorStart = startOfWeek(forAnchor: anchor, calendar: calendar)
         for schedule in WeekSchedule.allCases
         where calendar.isDate(
             anchorStart,

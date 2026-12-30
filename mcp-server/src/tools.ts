@@ -1,6 +1,6 @@
 import { CloudKitConflictError, type TodoStoreBackend } from "./cloudkit";
 import {
-  DateInputError, addDays, dateString, dateTimeString, parseDateInput, startOfDay, startOfWeek,
+  DateInputError, addDays, dateString, dateTimeString, parseDateInput, startOfAnchoredWeek, startOfDay, startOfWeek,
 } from "./dates";
 import {
   type CKRecord, type FieldTypes, type Reminder, type Space, type Todo,
@@ -387,6 +387,8 @@ export class TodoTools {
     const weekAfter = addDays(thisWeek, 14, tz);
 
     const within = (ms: number | undefined, start: number, end: number) => ms !== undefined && ms >= start && ms < end;
+    const plannedFor = (todo: Todo, week: number) =>
+      todo.weekAnchor !== undefined && startOfAnchoredWeek(todo.weekAnchor, tz, this.settings.weekStartsOnMonday) === week;
     const overdue = (todo: Todo) =>
       !isResolved(todo) && todo.due !== undefined && todo.due < (todo.dueHasTime ? now : today);
 
@@ -399,10 +401,10 @@ export class TodoTools {
         return todos.filter((t) => !isTemplate(t) && (within(t.scheduled, tomorrow, dayAfter) || within(t.due, tomorrow, dayAfter)));
       case "this_week":
         return todos.filter((t) => !isTemplate(t) &&
-          (within(t.scheduled, thisWeek, nextWeek) || within(t.due, thisWeek, nextWeek) || within(t.weekAnchor, thisWeek, nextWeek)));
+          (within(t.scheduled, thisWeek, nextWeek) || within(t.due, thisWeek, nextWeek) || plannedFor(t, thisWeek)));
       case "next_week":
         return todos.filter((t) => !isTemplate(t) &&
-          (within(t.scheduled, nextWeek, weekAfter) || within(t.due, nextWeek, weekAfter) || within(t.weekAnchor, nextWeek, weekAfter)));
+          (within(t.scheduled, nextWeek, weekAfter) || within(t.due, nextWeek, weekAfter) || plannedFor(t, nextWeek)));
       case "anytime":
         return todos.filter((t) => t.bucket === "anytime" && t.scheduled === undefined && t.weekAnchor === undefined);
       case "overdue":
@@ -653,9 +655,9 @@ export class TodoTools {
     let week: Json = null;
     if (todo.weekAnchor !== undefined) {
       const thisWeek = startOfWeek(now, tz, this.settings.weekStartsOnMonday);
-      const anchorWeek = startOfWeek(todo.weekAnchor, tz, this.settings.weekStartsOnMonday);
+      const anchorWeek = startOfAnchoredWeek(todo.weekAnchor, tz, this.settings.weekStartsOnMonday);
       week = {
-        starts: dateString(todo.weekAnchor, tz),
+        starts: dateString(anchorWeek, tz),
         // Null once the week has passed: it is then neither this week nor next.
         schedule: anchorWeek === thisWeek ? "this_week" : anchorWeek === addDays(thisWeek, 7, tz) ? "next_week" : null,
       };

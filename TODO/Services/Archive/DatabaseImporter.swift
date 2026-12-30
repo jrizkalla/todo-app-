@@ -339,7 +339,7 @@ struct DatabaseImporter {
         // compare anchors for equality — an unnormalized value would match no
         // week and the row would be invisible in both lists.
         if let weekAnchor = value.value(forAnyKey: Key.Todo.weekAnchor)?.dateValue {
-            todo.weekAnchor = WeekMath.startOfWeek(containing: weekAnchor)
+            todo.weekAnchor = WeekMath.startOfWeek(forAnchor: weekAnchor)
         }
         if let duration = value.value(forAnyKey: Key.Todo.duration)?.doubleValue,
            duration > 0 {

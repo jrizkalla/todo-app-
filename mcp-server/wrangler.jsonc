@@ -42,7 +42,7 @@
 
     // How dates are read and written, matching the Mac's settings.
     "TIME_ZONE": "America/Denver",
-    "WEEK_STARTS_ON_MONDAY": "false",
+    "WEEK_STARTS_ON_MONDAY": "true",
 
     // The only OAuth redirect URIs allowed to receive tokens: Claude's.
     "ALLOWED_REDIRECT_URIS": "https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback"

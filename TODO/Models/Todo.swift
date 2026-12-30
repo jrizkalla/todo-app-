@@ -61,6 +61,9 @@ final class Todo {
     /// re-sort themselves at midnight on the week boundary by asking the
     /// calendar rather than by being told.
     ///
+    /// The device that wrote it may start its weeks on another day, or be in
+    /// another time zone, so read it through `WeekMath.startOfWeek(forAnchor:)`.
+    ///
     /// An anchor in a week that has already ended is the rollover's business;
     /// see `WeekScheduleRollover`.
     ///
@@ -320,7 +323,7 @@ extension Todo {
     /// week that has already ended.
     func hasExpiredWeekSchedule(now: Date = Date(), calendar: Calendar? = nil) -> Bool {
         guard let weekAnchor, !state.isResolved else { return false }
-        return WeekMath.startOfWeek(containing: weekAnchor, calendar: calendar)
+        return WeekMath.startOfWeek(forAnchor: weekAnchor, calendar: calendar)
             < WeekMath.startOfWeek(containing: now, calendar: calendar)
     }
 

@@ -98,6 +98,19 @@ export function startOfWeek(ms: number, timeZone: string, mondayFirst: boolean):
   return addDays(ms, -back, timeZone);
 }
 
+/** How far before a week's first day an anchor may fall and still name it: `WeekMath.anchorSlackDays`. */
+const ANCHOR_SLACK_DAYS = 2;
+
+/**
+ * The first day of the week a stored `weekAnchor` names, as this server counts
+ * weeks. The device that wrote it may start its weeks on another day, or be in
+ * another time zone, so Sunday's date can name the week that starts on Monday.
+ * Mirrors `WeekMath.startOfWeek(forAnchor:)` in the app.
+ */
+export function startOfAnchoredWeek(anchor: number, timeZone: string, mondayFirst: boolean): number {
+  return startOfWeek(addDays(anchor, ANCHOR_SLACK_DAYS, timeZone), timeZone, mondayFirst);
+}
+
 const pad = (n: number, width = 2) => String(n).padStart(width, "0");
 
 /** `YYYY-MM-DD` for the day containing `ms`, in the zone. */

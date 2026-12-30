@@ -32,7 +32,7 @@ enum WeekScheduleRollover {
     /// Give every expired week plan a date on the last night of its week.
     ///
     /// Idempotent, and cheap when there is nothing to do: the fetch is bounded
-    /// by `weekAnchor < startOfThisWeek` in SQL, so a store with no stale
+    /// by the earliest anchor naming this week, in SQL, so a store with no stale
     /// anchors returns no rows. Safe to run on every launch and every
     /// foreground, which is what it does — a week can turn over while the app
     /// is backgrounded, and that is precisely when this matters.
@@ -81,7 +81,12 @@ enum WeekScheduleRollover {
         // day early or late, and could sweep one the lists still consider
         // current. See `WeekMath.appCalendar`.
         let calendar = calendar ?? WeekMath.appCalendar
-        let currentWeekStart = WeekMath.startOfWeek(containing: now, calendar: calendar)
+        // Not the week's own start: an anchor written by a device that starts
+        // its weeks a day earlier names this week from just before it.
+        let earliestCurrent = WeekMath.earliestAnchor(
+            forWeekStarting: WeekMath.startOfWeek(containing: now, calendar: calendar),
+            calendar: calendar
+        )
         let resolvedRaws = [
             CompletionState.completed.rawValue,
             CompletionState.cancelled.rawValue,
@@ -93,7 +98,7 @@ enum WeekScheduleRollover {
         // record is the whole point.
         return FetchDescriptor<Todo>(
             predicate: #Predicate<Todo> { todo in
-                (todo.weekAnchor.flatMap { $0 < currentWeekStart } ?? false)
+                (todo.weekAnchor.flatMap { $0 < earliestCurrent } ?? false)
                     && !resolvedRaws.contains(todo.stateRaw)
             }
         )
@@ -153,7 +158,7 @@ enum WeekScheduleRollover {
         guard let anchor = todo.weekAnchor else { return }
         let calendar = calendar ?? WeekMath.appCalendar
 
-        let weekStart = WeekMath.startOfWeek(containing: anchor, calendar: calendar)
+        let weekStart = WeekMath.startOfWeek(forAnchor: anchor, calendar: calendar)
         let weekEnd = WeekMath.endOfWeek(startingAt: weekStart, calendar: calendar)
         // The last *day* of the week, not the exclusive end — `weekEnd` is
         // already the following Monday, and dating the sweep there would put it

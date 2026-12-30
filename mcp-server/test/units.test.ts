@@ -4,7 +4,7 @@ import {
   ANONYMOUS_DAILY_LIMIT, ANONYMOUS_DAILY_LIMIT_PER_ADDRESS, CloudKitAuthError, CloudKitGateway, describeSessionEnd,
   cloudKitURL, constantTimeEqual, isAssetURL, isAuthFailure, rotatedToken,
 } from "../src/cloudkit";
-import { addDays, dateString, dateTimeString, fromZoned, parseDateInput, startOfDay, startOfWeek } from "../src/dates";
+import { addDays, dateString, dateTimeString, fromZoned, parseDateInput, startOfAnchoredWeek, startOfDay, startOfWeek } from "../src/dates";
 import type { Env } from "../src/env";
 import { BODY_LIMIT, addressKey, claudeHosts, drawsOnBudget, isForeignMetadataClient, readLimited, refuseForeignClient } from "../src/gate";
 
@@ -16,6 +16,15 @@ describe("dates", () => {
     const noon = fromZoned(2026, 11, 1, 12, 0, 0, TZ);
     expect(dateTimeString(startOfDay(noon, TZ), TZ)).toBe("2026-11-01T00:00:00-06:00");
     expect(dateTimeString(addDays(noon, 1, TZ), TZ)).toBe("2026-11-02T00:00:00-07:00");
+  });
+
+  it("reads a week plan written by a device that starts its weeks on another day", () => {
+    const sunday = fromZoned(2026, 12, 27, 0, 0, 0, TZ);
+    const monday = fromZoned(2026, 12, 28, 0, 0, 0, TZ);
+    for (const anchor of [sunday, monday]) {
+      expect(startOfAnchoredWeek(anchor, TZ, true)).toBe(monday);
+      expect(startOfAnchoredWeek(anchor, TZ, false)).toBe(sunday);
+    }
   });
 
   it("starts the week on Sunday or Monday", () => {
