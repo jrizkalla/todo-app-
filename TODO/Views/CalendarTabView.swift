@@ -22,6 +22,10 @@ struct CalendarTabView: View {
     @Bindable var navigator: CalendarNavigator
     @Binding var selectedTodo: Todo?
 
+    /// Day or week, where the tab is wide enough to offer both. See
+    /// `CalendarDayView.chosenScale`.
+    @Binding var chosenScale: CalendarView.Scale?
+
     /// The app-wide create button's count for this tab. Answered here and
     /// passed on to whichever surface is on screen — see `routeCreate`.
     var createRequest: Binding<Int>
@@ -73,6 +77,8 @@ struct CalendarTabView: View {
                     selectedTodo: $selectedTodo,
                     calendarCreateRequest: $calendarCreateRequest,
                     listCreateRequests: $listCreateRequests,
+                    chosenScale: $chosenScale,
+                    width: size.width,
                     windowID: windowID,
                     isShowing: isShowing
                 )

@@ -28,12 +28,23 @@ struct CalendarView: View {
         case day, week
         var id: String { rawValue }
         var label: String { self == .day ? "Day" : "Week" }
+
+        /// The narrowest calendar whose seven columns are still worth opening
+        /// on: every iPad full screen, a phone on its side, and most Mac
+        /// windows, but not an iPad list squeezed beside its sidebar.
+        static let weekMinimumWidth: CGFloat = 700
+
+        /// What a calendar this wide opens on until the user picks a scale.
+        static func standard(forWidth width: CGFloat) -> Scale {
+            width >= weekMinimumWidth ? .week : .day
+        }
     }
 
     @Binding var selectedTodo: Todo?
     var destination: ListDestination = .today
     var anchorDate: Binding<Date>?
-    var scaleBinding: Binding<Scale>?
+    /// The scale the user picked, or nil while the width decides.
+    var scaleBinding: Binding<Scale?>?
     var createRequest: Binding<Int>?
     var onShowList: (() -> Void)?
 
@@ -49,16 +60,19 @@ struct CalendarView: View {
     /// Whether the grid draws its own controls above itself — the chevrons,
     /// Today, and the Day/Week switch.
     ///
-    /// Off in the Calendar tab's day view, which has a week strip, a Today
-    /// button and a back button of its own, and pages days with a swipe.
+    /// Off in the Calendar tab on a phone, which has a week strip, a Today
+    /// button and a back button of its own, and no room for a week.
     var showsHeader: Bool = true
 
     @Environment(AppSettings.self) private var settings
 
     /// Fallbacks for the callers that own neither value. Held here rather than
     /// in the inner view so the range can be computed before it is built.
-    @State private var localScale: Scale = .day
+    @State private var localScale: Scale?
     @State private var localAnchor = Date()
+
+    /// The scale that suits the calendar's width; nil until it is measured.
+    @State private var standardScale: Scale?
 
     /// Paging state, owned here beside the anchor it is kept in step with.
     ///
@@ -72,7 +86,7 @@ struct CalendarView: View {
         selectedTodo: Binding<Todo?>,
         destination: ListDestination = .today,
         anchorDate: Binding<Date>? = nil,
-        scaleBinding: Binding<Scale>? = nil,
+        scaleBinding: Binding<Scale?>? = nil,
         createRequest: Binding<Int>? = nil,
         onShowList: (() -> Void)? = nil,
         windowID: UUID? = nil,
@@ -96,7 +110,8 @@ struct CalendarView: View {
         _pageOrigin = State(initialValue: anchorDate?.wrappedValue ?? Date())
     }
 
-    private var scale: Scale { scaleBinding?.wrappedValue ?? localScale }
+    private var chosenScale: Binding<Scale?> { scaleBinding ?? $localScale }
+    private var scale: Scale? { chosenScale.wrappedValue ?? standardScale }
     private var anchor: Date { anchorDate?.wrappedValue ?? localAnchor }
 
     /// The span the query covers: the visible page, plus one page either side.
@@ -104,7 +119,7 @@ struct CalendarView: View {
     /// The neighbours are deliberate — paging is a swipe, and the next page is
     /// already partly on screen while it settles, so a range that stopped at
     /// the current page's edges would show a momentarily empty grid.
-    private var fetchRange: (start: Date, end: Date) {
+    private func fetchRange(for scale: Scale) -> (start: Date, end: Date) {
         let calendar = settings.calendar
         let component: Calendar.Component = scale == .day ? .day : .weekOfYear
 
@@ -123,14 +138,33 @@ struct CalendarView: View {
     }
 
     var body: some View {
-        let range = fetchRange
+        ZStack {
+            // Nothing until the width is known, rather than a day grid that is
+            // thrown away for a week one a moment later.
+            if let scale {
+                rangedCalendar(scale: scale)
+            } else {
+                Color.clear
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onGeometryChange(for: Scale?.self) { geometry in
+            geometry.size.width > 0 ? .standard(forWidth: geometry.size.width) : nil
+        } action: { standard in
+            if let standard { standardScale = standard }
+        }
+    }
+
+    private func rangedCalendar(scale: Scale) -> some View {
+        let range = fetchRange(for: scale)
+        let chosenScale = chosenScale
         return RangedCalendarView(
             selectedTodo: $selectedTodo,
             destination: destination,
             rangeStart: range.start,
             rangeEnd: range.end,
             anchorDate: anchorDate ?? $localAnchor,
-            scaleBinding: scaleBinding ?? $localScale,
+            scaleBinding: Binding(get: { scale }, set: { chosenScale.wrappedValue = $0 }),
             pageIndex: $pageIndex,
             pageOrigin: $pageOrigin,
             createRequest: createRequest,

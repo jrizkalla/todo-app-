@@ -17,6 +17,12 @@ struct CalendarDayView: View {
     var calendarCreateRequest: Binding<Int>
     var listCreateRequests: Binding<[Date: Int]>
 
+    /// Day or week, as the user picked it, or nil while the width decides.
+    @Binding var chosenScale: CalendarView.Scale?
+
+    /// The tab's width; zero until it is measured.
+    var width: CGFloat
+
     var windowID: UUID?
 
     /// Whether the day level is what the user is looking at.
@@ -24,24 +30,40 @@ struct CalendarDayView: View {
 
     @Environment(AppSettings.self) private var settings
 
+    /// Whether there is room for a week, and so for the Day/Week switch.
+    private var isWide: Bool { CalendarView.Scale.standard(forWidth: width) == .week }
+
+    /// Always the day where a week does not fit: there is no switch there to
+    /// leave a week picked while the window was wider.
+    private var scale: CalendarView.Scale { isWide ? chosenScale ?? .week : .day }
+
+    /// The week grid names its own days, so the strip and date would repeat it.
+    private var showsDayHeader: Bool { navigator.dayMode == .list || scale == .day }
+
     var body: some View {
         VStack(spacing: 0) {
-            CalendarWeekStrip(selectedDay: $navigator.selectedDay)
-            Divider()
-            dateLine
-            Divider()
+            if width > 0, showsDayHeader {
+                CalendarWeekStrip(selectedDay: $navigator.selectedDay)
+                Divider()
+                dateLine
+                Divider()
+            }
 
             ZStack {
                 switch navigator.dayMode {
+                case .calendar where width == 0:
+                    // Not measured yet, so not known to be a day or a week.
+                    Color.clear
                 case .calendar:
                     CalendarView(
                         selectedTodo: $selectedTodo,
                         destination: .today,
                         anchorDate: $navigator.selectedDay,
+                        scaleBinding: Binding(get: { scale }, set: { chosenScale = $0 }),
                         createRequest: calendarCreateRequest,
                         windowID: windowID,
                         isShowing: isShowing,
-                        showsHeader: false
+                        showsHeader: isWide
                     )
                     .transition(.opacity)
                 case .list:

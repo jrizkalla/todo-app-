@@ -91,10 +91,12 @@ struct RootView: View {
     @State private var calendarSelectedTodo: Todo?
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
 
-    /// The day the Calendar tab is showing, and its scale. macOS only: the
-    /// phone and iPad tab is year, month and day — see `calendarNavigator`.
+    /// The day the Calendar tab is showing. macOS only: the phone and iPad tab
+    /// is year, month and day — see `calendarNavigator`.
     @State private var calendarAnchor = Date()
-    @State private var calendarScale: CalendarView.Scale = .day
+    /// The scale picked for the Calendar tab, or nil to open on whichever suits
+    /// its width: a week where there is room, and otherwise a day.
+    @State private var calendarScale: CalendarView.Scale?
 
     /// Where the Calendar tab is — year, month or day — on iOS. Held here so
     /// Today's schedule card and the floating Today button can move it.
@@ -723,6 +725,7 @@ struct RootView: View {
             CalendarTabView(
                 navigator: calendarNavigator,
                 selectedTodo: $calendarSelectedTodo,
+                chosenScale: $calendarScale,
                 createRequest: createCount(for: .calendar),
                 windowID: windowState.id,
                 isShowing: windowState.tab == .calendar && !isCalendarCovered

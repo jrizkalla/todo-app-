@@ -402,7 +402,7 @@ private struct CalendarRenderHost: View {
     /// Seeded at init so the requested scale is the one `body` first renders —
     /// setting it from `onAppear` would arrive after `ImageRenderer` has
     /// already laid the view out, leaving the week grid untested.
-    @State private var scale: CalendarView.Scale
+    @State private var scale: CalendarView.Scale?
 
     init(destination: ListDestination = .today, scale: CalendarView.Scale = .day) {
         self.destination = destination
