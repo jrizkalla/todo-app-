@@ -408,3 +408,40 @@ struct TodoMultiSelectionSwipeTests {
         #expect(!selection.isExplicit)
     }
 }
+
+/// Whether an action bar is up anywhere, which is what takes the create button
+/// out of its way.
+@MainActor
+struct MultiSelectPresenceTests {
+    private let list = UUID()
+    private let other = UUID()
+
+    @Test func followsOneListThroughLeavingAndComingBack() {
+        let presence = MultiSelectPresence()
+        presence.setActive(true, for: list)
+        #expect(presence.isActive)
+        presence.setActive(false, for: list)
+        #expect(!presence.isActive)
+        presence.setActive(true, for: list)
+        #expect(presence.isActive)
+    }
+
+    /// Going back, the list returning appears before the one left is gone.
+    @Test func aListLeavingDoesNotSpeakForTheOneReturning() {
+        let presence = MultiSelectPresence()
+        presence.setActive(true, for: list)
+        presence.setActive(false, for: other)
+        #expect(presence.isActive)
+    }
+
+    @Test func staysUpUntilTheLastListIsDone() {
+        let presence = MultiSelectPresence()
+        presence.setActive(true, for: list)
+        presence.setActive(true, for: other)
+        presence.setActive(true, for: other)
+        presence.setActive(false, for: other)
+        #expect(presence.isActive)
+        presence.setActive(false, for: list)
+        #expect(!presence.isActive)
+    }
+}

@@ -114,10 +114,6 @@ struct RootView: View {
     /// when that tab is the one asking, so nothing fires on a mere tab switch.
     @State private var createRequests: [AppTab: Int] = [:]
 
-    /// Whether a list is currently in multi-select, which withdraws the create
-    /// button from the corner the action bar needs.
-    @State private var multiSelect = MultiSelectPresence.shared
-
     /// The count `tab` watches.
     ///
     /// Keyed by `tab`, never by the tab on screen: reading the current tab
@@ -599,14 +595,14 @@ struct RootView: View {
         // Calendar's Today, in the corner opposite the create button: back to
         // today at whichever level the tab is on.
         .overlay(alignment: .bottomLeading) {
-            ZStack {
-                if windowState.tab == .calendar && !isCalendarCovered && !multiSelect.isActive {
-                    CalendarTodayButton {
-                        withAnimation(Theme.Animation.panel) { calendarNavigator.goToToday() }
-                    }
-                    .padding(.bottom, Theme.Metrics.createButtonTabBarClearance)
-                    .transition(.scale(scale: 0.5, anchor: .bottomLeading).combined(with: .opacity))
+            CornerButton(
+                isShown: windowState.tab == .calendar && !isCalendarCovered,
+                anchor: .bottomLeading
+            ) {
+                CalendarTodayButton {
+                    withAnimation(Theme.Animation.panel) { calendarNavigator.goToToday() }
                 }
+                .padding(.bottom, Theme.Metrics.createButtonTabBarClearance)
             }
             // Here and not on the whole tab view, where it also animated the
             // first layout of the tab being opened: Today's headline flew in
@@ -620,11 +616,9 @@ struct RootView: View {
         // What a tap means depends on the screen — see `handleCreateTap` —
         // and holding it offers Inbox, Today and This Week from anywhere.
         .overlay(alignment: .bottomTrailing) {
-            // Withdrawn while a list is in multi-select: the button sits in
-            // the corner the action bar occupies, and "new to-do" is not an
-            // action on a selection. See `MultiSelectPresence`.
-            // Likewise during a Brain Dump, whose overlay has an Add of its own.
-            if !multiSelect.isActive && brainDump == nil {
+            // Withdrawn during a Brain Dump, whose overlay has an Add of its
+            // own, and while a list is in multi-select — see `CornerButton`.
+            CornerButton(isShown: brainDump == nil, anchor: .bottomTrailing) {
                 CreateButton(
                     expansion: $createExpansion,
                     menuItems: listsMenuItems,
@@ -632,8 +626,6 @@ struct RootView: View {
                     onPick: handlePick
                 )
                 .padding(.bottom, Theme.Metrics.createButtonTabBarClearance)
-                // Scales out of the corner it sits in rather than blinking.
-                .transition(.scale(scale: 0.5, anchor: .bottomTrailing).combined(with: .opacity))
             }
         }
         // Over everything, tab bar included: the staged to-dos are not in any
@@ -649,7 +641,6 @@ struct RootView: View {
             if !shows, createExpansion == .menu { createExpansion = .none }
         }
         .animation(Theme.Animation.panel, value: createExpansion)
-        .animation(Theme.Animation.panel, value: multiSelect.isActive)
         .task {
             guard !didRunLaunchTasks else { return }
             didRunLaunchTasks = true
@@ -775,7 +766,11 @@ struct RootView: View {
                 // Only once it has been covered: at launch the sidebar
                 // appears for a moment before the restored list is pushed
                 // over it, and clearing then would undo the restore.
-                .onAppear {
+                //
+                // And only once the user is really back: clearing it while a
+                // finger is still swiping the list away removes the list on
+                // the spot. See `ScreenReturn`.
+                .onScreenReturn {
                     guard horizontalSizeClass == .compact, sidebarCover.wasCovered else { return }
                     sidebarCover.wasCovered = false
                     if windowState.list != nil { windowState.list = nil }
@@ -889,6 +884,35 @@ struct RootView: View {
             listIdentifiers: settings.importReminderLists,
             context: context
         )
+    }
+}
+
+/// A button floating in a bottom corner of the shell, out of the way while a
+/// list is in multi-select: the action bar needs the corner, and neither button
+/// is an action on a selection. See `MultiSelectPresence`.
+///
+/// A view of its own so that it, and not `RootView`, is what watches for the
+/// bar. A list with a selection takes its bar with it on every switch away
+/// from its tab and back, and redrawing the tab view in the middle of a switch
+/// makes the tab bar slide back to the tab just left. See
+/// `RootView.sidebarCover`.
+private struct CornerButton<Content: View>: View {
+    /// Whether the screen in front wants the button at all.
+    let isShown: Bool
+    let anchor: UnitPoint
+    @ViewBuilder let content: Content
+
+    @State private var multiSelect = MultiSelectPresence.shared
+
+    var body: some View {
+        ZStack {
+            if isShown && !multiSelect.isActive {
+                content
+                    // Scales out of the corner it sits in rather than blinking.
+                    .transition(.scale(scale: 0.5, anchor: anchor).combined(with: .opacity))
+            }
+        }
+        .animation(Theme.Animation.panel, value: multiSelect.isActive)
     }
 }
 

@@ -298,6 +298,8 @@ private struct DestinationTodoList: View {
     /// selected without the caret being in its title, and that distinction is
     /// what lets Cmd+K toggle a row rather than typing into it.
     @State private var selection = TodoMultiSelection()
+    /// Which list this is to `MultiSelectPresence`, which hears from several.
+    @State private var presenceID = UUID()
     /// The row the caret is in, title or notes.
     ///
     /// Settled a turn behind the two focus states rather than read from them:
@@ -726,11 +728,16 @@ private struct DestinationTodoList: View {
             // Tell the shell, so the floating create button gets out of the bar's
             // corner. See `MultiSelectPresence`.
             .onChange(of: showsSelectionBar) { _, shows in
-                MultiSelectPresence.shared.setActive(shows)
+                MultiSelectPresence.shared.setActive(shows, for: presenceID)
             }
             // A list left with a selection still up — switching tabs, or the pane
-            // being torn down — must not leave the button hidden behind it.
-            .onDisappear { MultiSelectPresence.shared.setActive(false) }
+            // being torn down — must not leave the button hidden behind it. It
+            // keeps that selection, so coming back puts the bar up again with
+            // nothing having changed for the line above to notice.
+            .onAppear {
+                if showsSelectionBar { MultiSelectPresence.shared.setActive(true, for: presenceID) }
+            }
+            .onDisappear { MultiSelectPresence.shared.setActive(false, for: presenceID) }
             #if os(iOS)
             .toolbar {
                 if showsToolbar {

@@ -255,20 +255,29 @@ final class MultiSelectPresence {
 
     private(set) var isActive = false
 
+    /// The lists on screen with their action bar up.
+    ///
+    /// Counted by list rather than kept as one flag because lists overlap:
+    /// going back from one list to another, or from tab to tab, the one
+    /// returning appears before the one being left is gone, and its goodbye
+    /// must not speak for the list that is staying.
+    @ObservationIgnored private var lists: Set<UUID> = []
+
     /// How tall the action bar was last drawn, so the undo toast can sit above
     /// it rather than over its buttons.
     private(set) var barHeight: CGFloat = 0
 
-    private init() {}
+    init() {}
 
     func setBarHeight(_ height: CGFloat) {
         guard barHeight != height else { return }
         barHeight = height
     }
 
-    /// Called by the list as its selection comes and goes.
-    func setActive(_ active: Bool) {
-        guard isActive != active else { return }
-        isActive = active
+    /// Called by a list as its selection, or the list itself, comes and goes.
+    func setActive(_ active: Bool, for list: UUID) {
+        if active { lists.insert(list) } else { lists.remove(list) }
+        guard isActive == lists.isEmpty else { return }
+        isActive = !lists.isEmpty
     }
 }
