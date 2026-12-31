@@ -5,9 +5,11 @@ import { type CKField, type CKRecord, RecordType } from "../src/records";
 export class FakeCloudKit implements TodoStoreBackend {
   records = new Map<string, CKRecord>();
   created = new Set<string>();
+  written = new Map<string, string[]>();
+  deletes: string[] = [];
   writes: CKRecord[] = [];
   updates: { recordName: string; fields: Record<string, CKField> }[] = [];
-  /** Runs once, just before the next update lands: a device editing the record mid-call. */
+  /** Runs once, just before the next update or delete lands: a device editing the record mid-call. */
   beforeNextUpdate?: () => void;
   private counter = 0;
   private tag = 0;
@@ -101,6 +103,8 @@ export class FakeCloudKit implements TodoStoreBackend {
   edit(recordName: string, fields: Record<string, CKField>): void {
     const record = this.records.get(recordName)!;
     record.fields = { ...record.fields, ...fields };
+    // A null clears the field, which then no longer comes back at all.
+    for (const [key, field] of Object.entries(fields)) if (field.value === null) delete record.fields[key];
     record.recordChangeTag = `t${++this.tag}`;
   }
 
@@ -133,8 +137,35 @@ export class FakeCloudKit implements TodoStoreBackend {
     this.edit(recordName, fields);
     return structuredClone(record);
   }
-  async recordCreation(todoID: string) {
+  async deleteRecord(recordName: string, recordChangeTag: string) {
+    const hook = this.beforeNextUpdate;
+    this.beforeNextUpdate = undefined;
+    hook?.();
+    const record = this.records.get(recordName);
+    if (!record) throw new Error(`no record ${recordName}`);
+    if (record.recordChangeTag !== recordChangeTag) throw new CloudKitConflictError("conflict");
+    this.deletes.push(recordName);
+    this.records.delete(recordName);
+  }
+  async recordCreation(todoID: string, fingerprint: string) {
     this.created.add(todoID.toUpperCase());
+    this.written.set(todoID.toUpperCase(), [fingerprint]);
+  }
+  async recordWrite(todoID: string, fingerprint: string) {
+    this.written.set(todoID.toUpperCase(), [...(this.written.get(todoID.toUpperCase()) ?? []), fingerprint]);
+  }
+  async settleWrite(todoID: string, fingerprint: string) {
+    this.written.set(todoID.toUpperCase(), [fingerprint]);
+  }
+  async adoptTodos(fingerprints: Record<string, string>) {
+    for (const [id, print] of Object.entries(fingerprints)) if (!this.written.has(id)) this.written.set(id, [print]);
+  }
+  async forgetTodo(todoID: string) {
+    this.created.delete(todoID.toUpperCase());
+    this.written.delete(todoID.toUpperCase());
+  }
+  async writtenByClaude(todoIDs: string[]) {
+    return Object.fromEntries(todoIDs.filter((id) => this.written.has(id)).map((id) => [id, this.written.get(id)!]));
   }
   async createdByClaude(todoIDs: string[]) {
     return todoIDs.filter((id) => this.created.has(id.toUpperCase()));

@@ -134,7 +134,7 @@ const owner = await authorize(claude.client_id, "_owner123", { verifier });
 const ownerURL = new URL(owner.location);
 check("the owner is admitted, back to Claude with a code", ownerURL.origin + ownerURL.pathname === CLAUDE && ownerURL.searchParams.has("code"), owner.location);
 check("Claude's state is returned", ownerURL.searchParams.get("state") === "claude-state");
-check("the consent page lists the permissions", /mark as cancelled only the to-dos it added/.test(owner.html) && !/delete only/.test(owner.html));
+check("the consent page lists the permissions", /edit, complete, or delete only the to-dos it added, and only until you edit them/.test(owner.html));
 
 const tokens = await exchange(claude.client_id, ownerURL.searchParams.get("code"), verifier);
 check("the code exchanges for tokens", tokens.status === 200 && tokens.body.access_token, JSON.stringify(tokens.body));
@@ -156,7 +156,7 @@ console.log("tools");
   check("notifications get 202", notify.status === 202);
   const list = await mcp(access, "tools/list", {});
   const names = list.body.result.tools.map((t) => t.name).sort().join(",");
-  check("five tools, none of them a delete", names === "cancel_todo,create_todo,get_todo,list_spaces,list_todos", names);
+  check("seven tools", names === "cancel_todo,create_todo,delete_todo,get_todo,list_spaces,list_todos,update_todo", names);
 
   // Each call spends the CloudKit token and must adopt the next; several in a
   // row, and two at once, prove the rotation and the serialization.
@@ -191,10 +191,35 @@ console.log("tools");
   check("the user's to-do is untouched", after.find((r) => r.recordName === "todo-1")?.fields.CD_stateRaw.value === "open");
   const logbook = await tool(access, "list_todos", { list: "logbook" });
   check("the cancelled to-do is in the Logbook", logbook.structuredContent.todos.some((t) => t.id === id));
-  const deleting = await mcp(access, "tools/call", { name: "delete_todo", arguments: { id } });
-  check("there is no delete tool", deleting.body.error?.code === -32602);
+
+  // What Claude may change, with the server's own memory of its writes.
+  const make = async (title) => (await tool(access, "create_todo", { title, due: "2026-11-20" })).structuredContent.created.id;
+  const recordOf = async (uuid) => (await (await fetch(`${MOCK}/__records`)).json()).find((r) => r.fields?.CD_uuid?.value === uuid);
+  const edit = async (uuid, fields) =>
+    fetch(`${MOCK}/__edit?record=${(await recordOf(uuid)).recordName}`, { method: "POST", body: JSON.stringify(fields) });
+
+  const mine = await make("Only Claude's");
+  await edit(mine, { CD_isNew: { value: 0, type: "INT64" } });
+  const edited = await tool(access, "update_todo", { id: mine, title: "Edited", due: null });
+  check("Claude edits its own to-do after the user has only seen it", !edited.isError && edited.structuredContent.updated.editable_by_claude, JSON.stringify(edited));
+  const stored = await recordOf(mine);
+  check("…and a cleared date is gone from iCloud", stored.fields.CD_title.value === "Edited" && !stored.fields.CD_dueDate);
+  const deleted = await tool(access, "delete_todo", { id: mine });
+  check("…and deletes it", !deleted.isError && !(await recordOf(mine)), JSON.stringify(deleted));
+
+  const taken = await make("Soon the user's");
+  await edit(taken, { CD_title: { value: "The user's now", type: "STRING" } });
+  const overwrite = await tool(access, "update_todo", { id: taken, title: "Overwritten" });
+  const remove = await tool(access, "delete_todo", { id: taken });
+  check("a to-do the app has edited can be neither edited nor deleted", overwrite.isError && remove.isError && (await recordOf(taken)).fields.CD_title.value === "The user's now");
+  await edit(taken, { CD_title: { value: "Soon the user's", type: "STRING" }, CD_modifiedAt: { value: Date.now() + 60_000, type: "TIMESTAMP" } });
+  const undone = await tool(access, "update_todo", { id: taken, title: "Claude's again" });
+  check("…until the user undoes that edit", !undone.isError && (await recordOf(taken)).fields.CD_title.value === "Claude's again", JSON.stringify(undone));
+  const usersOwn = await tool(access, "delete_todo", { id: "22222222-2222-2222-2222-222222222222" });
+  check("nor can the user's own", usersOwn.isError && /not created by Claude/.test(usersOwn.content[0].text));
+
   const ops = await (await fetch(`${MOCK}/__operations`)).json();
-  check("the server only ever created and updated records", ops.length > 0 && ops.every((op) => op === "create" || op === "update"), JSON.stringify(ops));
+  check("the server never forces a write, and deleted once", ops.every((op) => ["create", "update", "delete"].includes(op)) && ops.filter((op) => op === "delete").length === 1, JSON.stringify(ops));
 }
 
 console.log("one connection at a time");

@@ -43,11 +43,11 @@ describe("protocol", () => {
     expect(await handleMessage({ jsonrpc: "2.0", method: "notifications/initialized" }, tools)).toEqual({ kind: "accepted" });
   });
 
-  it("lists exactly the five tools", async () => {
+  it("lists exactly the seven tools", async () => {
     const { tools } = setup();
     const reply = (await handleMessage({ jsonrpc: "2.0", id: "a", method: "tools/list" }, tools)) as any;
     expect(reply.body.result.tools.map((t: any) => t.name).sort()).toEqual(
-      ["cancel_todo", "create_todo", "get_todo", "list_spaces", "list_todos"],
+      ["cancel_todo", "create_todo", "delete_todo", "get_todo", "list_spaces", "list_todos", "update_todo"],
     );
   });
 
@@ -62,7 +62,7 @@ describe("protocol", () => {
   it("reports unknown methods and tools as protocol errors", async () => {
     const { tools } = setup();
     expect(((await handleMessage({ jsonrpc: "2.0", id: 1, method: "resources/list" }, tools)) as any).body.error.code).toBe(-32601);
-    expect(((await handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "update_todo" } }, tools)) as any).body.error.code).toBe(-32602);
+    expect(((await handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "update_todos" } }, tools)) as any).body.error.code).toBe(-32602);
   });
 
   it("gives create_todo no array or object parameters", () => {
@@ -412,17 +412,363 @@ describe("cancelling", () => {
     expect(cloud.records.get(recordName)!.fields!.CD_title!.value).toBe("Renamed");
     expect(stateOf(cloud, recordName)).toBe("cancelled");
   });
+});
 
-  it("offers no way to delete", async () => {
-    const { cloud, tools, call } = setup();
-    const id = (await call("create_todo", { title: "Stays" })).output.created.id;
-    const reply = (await handleMessage(
-      { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "delete_todo", arguments: { id } } },
-      tools,
-    )) as any;
-    expect(reply.body.error).toEqual({ code: -32602, message: "Unknown tool: delete_todo" });
-    expect(toolDefinitions.some((tool) => /delet/i.test(tool.name))).toBe(false);
-    expect("deleteRecord" in cloud).toBe(false);
-    expect(cloud.todoCount()).toBe(1);
+/** What a device writes when the user makes an edit: the change, and a later modification time. */
+const DEVICE_TIME = { value: NOW + 60_000, type: "TIMESTAMP" };
+
+/** A to-do Claude just created, with its record name. */
+async function claudes(args: Record<string, unknown> = {}, relationshipType: "STRING" | "REFERENCE" = "STRING") {
+  const env = setup(relationshipType);
+  const created = await env.call("create_todo", { title: "Claude's", ...args });
+  if (created.isError) throw new Error(created.text);
+  const recordName = env.cloud.writes[0]!.recordName;
+  const id = created.output.created.id as string;
+  return { ...env, id, recordName, field: (name: string) => env.cloud.records.get(recordName)?.fields?.[`CD_${name}`]?.value };
+}
+
+describe("whose to-do it is", () => {
+  const editable = async (env: Awaited<ReturnType<typeof claudes>>) =>
+    (await env.call("get_todo", { id: env.id })).output.todo.editable_by_claude;
+
+  it("starts as Claude's, and stays so across Claude's own changes", async () => {
+    const env = await claudes({ notes: "Some notes", due: "2026-11-20", duration_minutes: 45 });
+    expect(await editable(env)).toBe(true);
+    for (const change of [{ title: "Renamed" }, { due: null }, { week: "next_week" }, { state: "completed" }, { state: "open" }]) {
+      const result = await env.call("update_todo", { id: env.id, ...change });
+      expect(result.isError, result.text).toBe(false);
+      expect(result.output.updated.editable_by_claude).toBe(true);
+      expect(await editable(env), JSON.stringify(change)).toBe(true);
+    }
+    expect((await env.call("cancel_todo", { id: env.id })).isError).toBe(false);
+    expect(await editable(env)).toBe(true);
+  });
+
+  it("is never Claude's when the user made it", async () => {
+    const { cloud, call } = setup();
+    const mine = cloud.addTodo({ title: "Mine" });
+    expect((await call("get_todo", { id: mine.id })).output.todo.editable_by_claude).toBe(false);
+    for (const [tool, args] of [["update_todo", { title: "Hijacked" }], ["delete_todo", {}]] as const) {
+      const result = await call(tool, { id: mine.id, ...args });
+      expect(result.isError).toBe(true);
+      expect(result.text).toContain("not created by Claude");
+    }
+    expect(cloud.updates).toHaveLength(0);
+    expect(cloud.deletes).toHaveLength(0);
+  });
+
+  it.each([
+    ["renames it", { CD_title: { value: "Mine now", type: "STRING" }, CD_modifiedAt: DEVICE_TIME }],
+    // Some of the app's editors save without moving the modification time.
+    ["renames it, leaving the modification time", { CD_title: { value: "Mine now", type: "STRING" } }],
+    ["colors it, leaving the modification time", { CD_colorHex: { value: "#FF0000", type: "STRING" } }],
+    ["completes it", { CD_stateRaw: { value: "completed", type: "STRING" }, CD_modifiedAt: DEVICE_TIME }],
+    ["makes it repeat", { CD_recurrenceModeRaw: { value: "fixed", type: "STRING" } }],
+  ])("becomes the user's once the app %s", async (_, fields) => {
+    const env = await claudes();
+    env.cloud.edit(env.recordName, fields);
+    expect(await editable(env)).toBe(false);
+    for (const [tool, args] of [["update_todo", { title: "Overwritten" }], ["delete_todo", {}]] as const) {
+      const result = await env.call(tool, { id: env.id, ...args });
+      expect(result.isError).toBe(true);
+      expect(result.text).toContain("the app has changed it");
+    }
+    expect(env.cloud.updates).toHaveLength(0);
+    expect(env.cloud.todoCount()).toBe(1);
+  });
+
+  it("becomes the user's once they add a reminder", async () => {
+    const env = await claudes();
+    env.cloud.addReminder(env.recordName);
+    expect(await editable(env)).toBe(false);
+    expect((await env.call("delete_todo", { id: env.id })).isError).toBe(true);
+  });
+
+  it("stays Claude's when the user only looks at it or drags its list around", async () => {
+    const env = await claudes({ due: "2026-11-20" });
+    env.cloud.edit(env.recordName, {
+      CD_isNew: { value: 0, type: "INT64" },
+      CD_lastViewedPlacement: { value: "anytime|due:1", type: "STRING" },
+      CD_notesSummary: { value: "A summary", type: "STRING" },
+      CD_sortIndex: { value: 7, type: "INT64" },
+      // A date back from a device, a rounding error away.
+      CD_dueDate: { value: (env.field("dueDate") as number) + 1, type: "TIMESTAMP" },
+    });
+    expect(await editable(env)).toBe(true);
+    expect((await env.call("update_todo", { id: env.id, title: "Still mine" })).isError).toBe(false);
+  });
+
+  it("is Claude's again once the user undoes what they did", async () => {
+    const env = await claudes({ notes: "Notes", scheduled: "2026-11-12T15:30" });
+    const before = structuredClone(env.cloud.records.get(env.recordName)!.fields!);
+    env.cloud.edit(env.recordName, {
+      CD_stateRaw: { value: "completed", type: "STRING" }, CD_resolvedAt: DEVICE_TIME, CD_modifiedAt: DEVICE_TIME,
+    });
+    expect(await editable(env)).toBe(false);
+    // The app's undo: every field as it was, and a new modification time.
+    env.cloud.edit(env.recordName, {
+      CD_stateRaw: before.CD_stateRaw!, CD_resolvedAt: { value: null, type: "TIMESTAMP" },
+      CD_modifiedAt: { value: NOW + 90_000, type: "TIMESTAMP" },
+    });
+    expect(await editable(env)).toBe(true);
+    const result = await env.call("update_todo", { id: env.id, title: "Still Claude's" });
+    expect(result.isError, result.text).toBe(false);
+    expect((await env.call("delete_todo", { id: env.id })).isError).toBe(false);
+  });
+
+  it("is Claude's again after an undone move", async () => {
+    const env = await claudes();
+    const home = env.cloud.addSpace("Home");
+    env.cloud.edit(env.recordName, { CD_space: { value: home.recordName, type: "STRING" }, CD_bucketRaw: { value: "space", type: "STRING" } });
+    expect(await editable(env)).toBe(false);
+    env.cloud.edit(env.recordName, { CD_space: { value: null, type: "STRING" }, CD_bucketRaw: { value: "inbox", type: "STRING" }, CD_modifiedAt: DEVICE_TIME });
+    expect(await editable(env)).toBe(true);
+  });
+
+  it.each(["STRING", "REFERENCE"] as const)("is Claude's again after an undone delete, subtasks and all (%s)", async (relationshipType) => {
+    const env = await claudes({ is_project: true }, relationshipType);
+    const child = (await env.call("create_todo", { title: "Child", parent_id: env.id })).output.created.id;
+    // Undo brings both back with the same uuid, as new records; the child
+    // then points at its parent's new name.
+    const [parentRecord, childRecord] = env.cloud.writes.map((write) => env.cloud.records.get(write.recordName)!);
+    env.cloud.records.clear();
+    const restore = (record: typeof parentRecord, recordName: string, fields = {}) =>
+      env.cloud.records.set(recordName, {
+        ...record!, recordName, recordChangeTag: `restored-${recordName}`,
+        fields: { ...record!.fields, CD_modifiedAt: DEVICE_TIME, CD_isNew: { value: 0, type: "INT64" }, ...fields },
+      });
+    restore(parentRecord, "restored-parent");
+    restore(childRecord, "restored-child", {
+      CD_parent: relationshipType === "REFERENCE"
+        ? { value: { recordName: "restored-parent", action: "NONE" }, type: "REFERENCE" }
+        : { value: "restored-parent", type: "STRING" },
+    });
+    expect(await editable(env)).toBe(true);
+    expect((await env.call("get_todo", { id: child })).output.todo).toMatchObject({ editable_by_claude: true, parent: { id: env.id } });
+    expect((await env.call("delete_todo", { id: child })).isError).toBe(false);
+    expect((await env.call("delete_todo", { id: env.id })).isError).toBe(false);
+  });
+
+  it("is the user's when they change Claude's own edit back", async () => {
+    const env = await claudes();
+    await env.call("update_todo", { id: env.id, title: "Claude's better idea" });
+    expect(await editable(env)).toBe(true);
+    env.cloud.edit(env.recordName, { CD_title: { value: "Claude's", type: "STRING" }, CD_modifiedAt: DEVICE_TIME });
+    expect(await editable(env)).toBe(false);
+    expect((await env.call("update_todo", { id: env.id, title: "Claude's better idea" })).isError).toBe(true);
+  });
+
+  it("is the user's when what it was filed under is gone", async () => {
+    const env = await claudes({ is_project: true });
+    const child = (await env.call("create_todo", { title: "Child", parent_id: env.id })).output.created.id;
+    env.cloud.records.delete(env.recordName);
+    expect((await env.call("get_todo", { id: child })).output.todo.editable_by_claude).toBe(false);
+  });
+
+  it("stays the user's after Claude cancels it", async () => {
+    const env = await claudes();
+    env.cloud.edit(env.recordName, { CD_title: { value: "Mine now", type: "STRING" }, CD_modifiedAt: DEVICE_TIME });
+    expect((await env.call("cancel_todo", { id: env.id })).isError).toBe(false);
+    expect(await editable(env)).toBe(false);
+    expect((await env.call("delete_todo", { id: env.id })).isError).toBe(true);
+    expect(env.field("title")).toBe("Mine now");
+  });
+
+  it("adopts an older to-do that shows no edits, and tracks it from then on", async () => {
+    const env = await claudes();
+    env.cloud.written.clear();
+    expect(await editable(env)).toBe(true);
+    expect(env.cloud.written.has(env.id)).toBe(true);
+    env.cloud.edit(env.recordName, { CD_colorHex: { value: "#FF0000", type: "STRING" } });
+    expect(await editable(env)).toBe(false);
+  });
+
+  it("never adopts the user's own, or an older one with a reminder or already resolved", async () => {
+    const env = await claudes();
+    const mine = env.cloud.addTodo({ title: "Mine" });
+    env.cloud.written.clear();
+    env.cloud.addReminder(env.recordName);
+    expect(await editable(env)).toBe(false);
+    expect((await env.call("get_todo", { id: mine.id })).output.todo.editable_by_claude).toBe(false);
+
+    const done = await claudes();
+    done.cloud.written.clear();
+    done.cloud.edit(done.recordName, { CD_stateRaw: { value: "completed", type: "STRING" } });
+    expect(await editable(done)).toBe(false);
+    expect(env.cloud.written.size + done.cloud.written.size).toBe(0);
+  });
+
+  it("counts an older to-do modified since it was created as edited", async () => {
+    const env = await claudes();
+    env.cloud.written.clear();
+    env.cloud.edit(env.recordName, { CD_modifiedAt: DEVICE_TIME });
+    expect(await editable(env)).toBe(false);
+    const result = await env.call("delete_todo", { id: env.id });
+    expect(result.text).toContain("before the server kept track");
+    expect((await env.call("cancel_todo", { id: env.id })).isError).toBe(false);
+  });
+
+  it("survives a write whose response was lost", async () => {
+    const env = await claudes();
+    const update = env.cloud.updateRecord.bind(env.cloud);
+    env.cloud.updateRecord = async (...args) => {
+      await update(...args);
+      throw new Error("connection lost");
+    };
+    expect((await env.call("update_todo", { id: env.id, title: "Landed" })).isError).toBe(true);
+    env.cloud.updateRecord = update;
+    expect(env.field("title")).toBe("Landed");
+    expect(await editable(env)).toBe(true);
+  });
+});
+
+describe("editing", () => {
+  it("sends only what changed", async () => {
+    const env = await claudes({ notes: "Keep me", due: "2026-11-20" });
+    const result = await env.call("update_todo", { id: env.id, title: "  Better title " });
+    expect(result.isError, result.text).toBe(false);
+    expect(Object.keys(env.cloud.updates[0]!.fields).sort()).toEqual(["CD_modifiedAt", "CD_title"]);
+    expect(result.output.updated).toMatchObject({ title: "Better title", notes: "Keep me", due: "2026-11-20" });
+  });
+
+  it("clears with null, and refiles as the app does", async () => {
+    const env = await claudes({ notes: "Old", scheduled: "2026-11-12T15:30", due: "2026-11-14", duration_minutes: 30 });
+    env.cloud.edit(env.recordName, { CD_isNew: { value: 0, type: "INT64" } });
+    const result = await env.call("update_todo", { id: env.id, notes: null, scheduled: null, due: null, duration_minutes: null });
+    expect(result.isError, result.text).toBe(false);
+    expect(env.cloud.updates[0]!.fields.CD_assignedDate).toEqual({ value: null, type: "TIMESTAMP" });
+    expect(result.output.updated).toMatchObject({
+      notes: "", scheduled: null, scheduled_has_time: false, due: null, duration_minutes: null, bucket: "inbox", is_new: true,
+    });
+    const read = (await env.call("get_todo", { id: env.id })).output.todo;
+    expect(read).toMatchObject({ notes: "", scheduled: null, due: null, duration_minutes: null, bucket: "inbox" });
+  });
+
+  it("swaps a day for a week and back", async () => {
+    const env = await claudes({ scheduled: "2026-11-12T15:30" });
+    const week = (await env.call("update_todo", { id: env.id, week: "next_week" })).output.updated;
+    expect(week).toMatchObject({ scheduled: null, scheduled_has_time: false, week: { schedule: "next_week" } });
+    const day = (await env.call("update_todo", { id: env.id, scheduled: "2026-11-13" })).output.updated;
+    expect(day).toMatchObject({ scheduled: "2026-11-13", week: null });
+    expect((await env.call("update_todo", { id: env.id, scheduled: "2026-11-13", week: "this_week" })).isError).toBe(true);
+  });
+
+  it("completes and reopens, keeping the resolved time in step", async () => {
+    const env = await claudes();
+    expect((await env.call("update_todo", { id: env.id, state: "completed" })).output.updated.is_resolved).toBe(true);
+    expect(env.field("resolvedAt")).toBe(NOW);
+    await env.call("update_todo", { id: env.id, state: "started" });
+    expect(env.field("resolvedAt")).toBeUndefined();
+    expect(env.field("stateRaw")).toBe("started");
+  });
+
+  it("will not complete over an open subtask", async () => {
+    const env = await claudes();
+    env.cloud.addTodo({ title: "User's subtask", parent: env.recordName });
+    const result = await env.call("update_todo", { id: env.id, state: "completed" });
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain("added by the user");
+    expect((await env.call("update_todo", { id: env.id, title: "Fine" })).isError).toBe(false);
+  });
+
+  it.each(["STRING", "REFERENCE"] as const)("moves between parents and spaces (%s)", async (relationshipType) => {
+    const env = await claudes({}, relationshipType);
+    const home = env.cloud.addSpace("Home");
+    const work = env.cloud.addSpace("Work");
+    const garden = env.cloud.addTodo({ title: "Garden", isProject: true, space: home.recordName });
+    env.cloud.addTodo({ title: "Water", parent: garden.recordName, space: home.recordName, sortIndex: 4 });
+
+    const nested = await env.call("update_todo", { id: env.id, parent_id: garden.id });
+    expect(nested.output.updated).toMatchObject({ parent: { title: "Garden" }, space: { name: "Home" }, bucket: "space", sort_index: 5 });
+    expect((await env.call("update_todo", { id: env.id, space_id: null })).isError).toBe(true);
+
+    const moved = await env.call("update_todo", { id: env.id, space_id: work.id });
+    expect(moved.output.updated).toMatchObject({ parent: null, space: { name: "Work" } });
+    expect(env.field("parent")).toBeUndefined();
+
+    const loose = await env.call("update_todo", { id: env.id, space_id: null });
+    expect(loose.output.updated).toMatchObject({ parent: null, space: null, bucket: "inbox" });
+    expect((await env.call("get_todo", { id: env.id })).output.todo.editable_by_claude).toBe(true);
+  });
+
+  it("keeps projects out of parents and to-dos out of themselves", async () => {
+    const env = await claudes();
+    const child = (await env.call("create_todo", { title: "Child", parent_id: env.id })).output.created.id;
+    expect((await env.call("update_todo", { id: env.id, parent_id: env.id })).text).toContain("inside itself");
+    expect((await env.call("update_todo", { id: env.id, parent_id: child })).text).toContain("inside itself");
+    const promoted = await env.call("update_todo", { id: child, is_project: true });
+    expect(promoted.output.updated).toMatchObject({ is_project: true, parent: null });
+    expect((await env.call("update_todo", { id: child, parent_id: env.id })).text).toContain("is a project");
+  });
+
+  it("clears the asset when it rewrites notes the mirror had moved out", async () => {
+    const env = await claudes({ notes: "long notes from an asset" });
+    env.cloud.edit(env.recordName, {
+      CD_notes: { value: null, type: "STRING" },
+      CD_notes_ckAsset: { value: { downloadURL: "https://example.invalid/${f}" }, type: "ASSETID" },
+    });
+    const result = await env.call("update_todo", { id: env.id, notes: "Short" });
+    expect(result.isError, result.text).toBe(false);
+    expect(env.field("notes_ckAsset")).toBeUndefined();
+    expect((await env.call("get_todo", { id: env.id })).output.todo).toMatchObject({ notes: "Short", editable_by_claude: true });
+  });
+
+  it("rejects bad input without writing", async () => {
+    const env = await claudes();
+    for (const args of [
+      {}, { title: " " }, { title: null }, { state: "done" }, { state: null }, { is_project: null }, { due: "soon" },
+      { week: "someday" }, { color: "#FF0000" }, { todos: [] }, { parent_id: crypto.randomUUID() }, { space_id: crypto.randomUUID() },
+    ]) {
+      expect((await env.call("update_todo", { id: env.id, ...args })).isError, JSON.stringify(args)).toBe(true);
+    }
+    expect(env.cloud.updates).toHaveLength(0);
+  });
+
+  it("refuses when the user edits it between the read and the write", async () => {
+    const env = await claudes();
+    env.cloud.beforeNextUpdate = () =>
+      env.cloud.edit(env.recordName, { CD_title: { value: "User's words", type: "STRING" }, CD_modifiedAt: DEVICE_TIME });
+    const result = await env.call("update_todo", { id: env.id, title: "Claude's words" });
+    expect(result.isError).toBe(true);
+    expect(env.field("title")).toBe("User's words");
+  });
+
+  it("tries again when the user only looked at it in between", async () => {
+    const env = await claudes();
+    env.cloud.beforeNextUpdate = () => env.cloud.edit(env.recordName, { CD_isNew: { value: 0, type: "INT64" } });
+    expect((await env.call("update_todo", { id: env.id, title: "Second try" })).isError).toBe(false);
+    expect(env.field("title")).toBe("Second try");
+  });
+});
+
+describe("deleting", () => {
+  it("removes a to-do only Claude has touched, and forgets it", async () => {
+    const env = await claudes();
+    const result = await env.call("delete_todo", { id: env.id });
+    expect(result.isError, result.text).toBe(false);
+    expect(result.output.deleted).toMatchObject({ id: env.id, title: "Claude's" });
+    expect(env.cloud.deletes).toEqual([env.recordName]);
+    expect(env.cloud.created.size + env.cloud.written.size).toBe(0);
+    expect((await env.call("delete_todo", { id: env.id })).text).toContain("No to-do has the id");
+  });
+
+  it("never takes subtasks with it", async () => {
+    const env = await claudes();
+    const child = (await env.call("create_todo", { title: "Child", parent_id: env.id })).output.created.id;
+    expect((await env.call("delete_todo", { id: env.id })).text).toContain("one at a time");
+    // Resolved ones count too: the app would delete them along with it.
+    const users = env.cloud.addTodo({ title: "User's", parent: env.recordName, state: "completed" });
+    expect((await env.call("delete_todo", { id: child })).isError).toBe(false);
+    expect((await env.call("delete_todo", { id: env.id })).text).toContain("the user's");
+    expect(env.cloud.records.has(users.recordName)).toBe(true);
+    expect(env.cloud.records.has(env.recordName)).toBe(true);
+  });
+
+  it("refuses when the user edits it between the read and the delete", async () => {
+    const env = await claudes();
+    env.cloud.beforeNextUpdate = () =>
+      env.cloud.edit(env.recordName, { CD_notes: { value: "Important", type: "STRING" }, CD_modifiedAt: DEVICE_TIME });
+    expect((await env.call("delete_todo", { id: env.id })).isError).toBe(true);
+    expect(env.cloud.todoCount()).toBe(1);
   });
 });

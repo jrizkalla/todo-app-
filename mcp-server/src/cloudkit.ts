@@ -16,11 +16,12 @@ import { type CKField, type CKRecord, ZONE_NAME } from "./records";
 //   both send the same token, and whichever answered second would be holding
 //   a token the first already spent.
 //
-// The same object keeps the record of which to-dos Claude created, because the
-// cancel rule depends on it and it must never read stale.
+// The same object keeps the record of which to-dos Claude created and what it
+// last wrote to each, because what Claude may change depends on it and it must
+// never read stale.
 //
-// Nothing here deletes a record. The backend can create a record and update
-// one; there is no delete operation to call.
+// Every update and delete names the version it read, so CloudKit refuses one
+// aimed at a to-do that has changed since. There is no forced form of either.
 
 const API = "https://api.apple-cloudkit.com/database/1";
 
@@ -278,22 +279,74 @@ export class CloudKitGateway extends DurableObject<Env> {
 
   // MARK: Ownership
 
-  /** Note that Claude created the to-do with this `uuid`. */
-  async recordCreation(todoID: string): Promise<void> {
-    await this.ctx.storage.put(`created:${todoID.toUpperCase()}`, Date.now());
+  /** Note that Claude created the to-do with this `uuid`, and the fingerprint of what it wrote. */
+  async recordCreation(todoID: string, fingerprint: string): Promise<void> {
+    const id = todoID.toUpperCase();
+    await this.ctx.storage.put({ [`created:${id}`]: Date.now(), [`written:${id}`]: [fingerprint] });
+  }
+
+  /**
+   * Note the fingerprint of a version Claude is about to write.
+   *
+   * Kept beside the last one until `settleWrite`, because the write may be
+   * refused, or land without the server hearing of it.
+   */
+  async recordWrite(todoID: string, fingerprint: string): Promise<void> {
+    const key = `written:${todoID.toUpperCase()}`;
+    const earlier = (await this.ctx.storage.get<string[]>(key)) ?? [];
+    await this.ctx.storage.put(key, [...earlier, fingerprint].slice(-FINGERPRINTS_KEPT));
+  }
+
+  /**
+   * Note that a write landed, so its version is now the only one of Claude's.
+   *
+   * The earlier ones are dropped: a to-do that reads like one of them again is
+   * one where the user changed Claude's edit back.
+   */
+  async settleWrite(todoID: string, fingerprint: string): Promise<void> {
+    await this.ctx.storage.put(`written:${todoID.toUpperCase()}`, [fingerprint]);
+  }
+
+  /**
+   * Start keeping track of to-dos Claude created before fingerprints were,
+   * given the fingerprint each has now. One already tracked is left alone.
+   */
+  async adoptTodos(fingerprints: Record<string, string>): Promise<void> {
+    const tracked = await this.writtenByClaude(Object.keys(fingerprints));
+    const entries = Object.entries(fingerprints).filter(([id]) => !tracked[id.toUpperCase()]);
+    // storage.put takes at most 128 pairs at a time.
+    for (let i = 0; i < entries.length; i += 128) {
+      await this.ctx.storage.put(Object.fromEntries(entries.slice(i, i + 128).map(([id, print]) => [`written:${id.toUpperCase()}`, [print]])));
+    }
+  }
+
+  /** Drop what is kept about a to-do that was deleted. */
+  async forgetTodo(todoID: string): Promise<void> {
+    const id = todoID.toUpperCase();
+    await this.ctx.storage.delete([`created:${id}`, `written:${id}`]);
   }
 
   /** Which of these to-do ids Claude created. */
   async createdByClaude(todoIDs: string[]): Promise<string[]> {
-    if (todoIDs.length === 0) return [];
-    const keys = todoIDs.map((id) => `created:${id.toUpperCase()}`);
-    const found = new Set<string>();
+    const found = await this.lookUp("created:", todoIDs);
+    return todoIDs.filter((id) => found.has(id.toUpperCase()));
+  }
+
+  /** The fingerprints of what Claude last wrote to each of these to-dos, by uppercase id. */
+  async writtenByClaude(todoIDs: string[]): Promise<Record<string, string[]>> {
+    return Object.fromEntries(await this.lookUp<string[]>("written:", todoIDs));
+  }
+
+  /** What is stored under `prefix` for each id, by uppercase id. */
+  private async lookUp<T>(prefix: string, todoIDs: string[]): Promise<Map<string, T>> {
+    const keys = todoIDs.map((id) => prefix + id.toUpperCase());
+    const found = new Map<string, T>();
     // storage.get takes at most 128 keys at a time.
     for (let i = 0; i < keys.length; i += 128) {
-      const batch = await this.ctx.storage.get(keys.slice(i, i + 128));
-      for (const key of batch.keys()) found.add(key.slice("created:".length));
+      const batch = await this.ctx.storage.get<T>(keys.slice(i, i + 128));
+      for (const [key, value] of batch) found.set(key.slice(prefix.length), value);
     }
-    return todoIDs.filter((id) => found.has(id.toUpperCase()));
+    return found;
   }
 
   // MARK: Anonymous budget
@@ -324,6 +377,9 @@ export class CloudKitGateway extends DurableObject<Env> {
     return "ok";
   }
 }
+
+/** How many versions of a to-do are kept while writes to it are unsettled. */
+const FINGERPRINTS_KEPT = 8;
 
 /**
  * Registrations and consent requests admitted per UTC day, in all and from
@@ -369,8 +425,13 @@ export interface Gateway {
   verifyAndAdopt(token: string, expectedOwner: string): Promise<{ userRecordName?: string; adopted: boolean; error?: string }>;
   hasSession(): Promise<boolean>;
   keepAlive(): Promise<void>;
-  recordCreation(todoID: string): Promise<void>;
+  recordCreation(todoID: string, fingerprint: string): Promise<void>;
+  recordWrite(todoID: string, fingerprint: string): Promise<void>;
+  settleWrite(todoID: string, fingerprint: string): Promise<void>;
+  adoptTodos(fingerprints: Record<string, string>): Promise<void>;
+  forgetTodo(todoID: string): Promise<void>;
   createdByClaude(todoIDs: string[]): Promise<string[]>;
+  writtenByClaude(todoIDs: string[]): Promise<Record<string, string[]>>;
   admitAnonymous(address: string): Promise<"ok" | "limited" | "spent">;
 }
 
@@ -410,8 +471,15 @@ export interface TodoStoreBackend {
    * the version that was read; a newer one on the server is a conflict.
    */
   updateRecord(recordName: string, recordChangeTag: string, fields: Record<string, CKField>): Promise<CKRecord>;
-  recordCreation(todoID: string): Promise<void>;
+  /** Delete one record, for good. Refused as a conflict if it changed since `recordChangeTag`. */
+  deleteRecord(recordName: string, recordChangeTag: string): Promise<void>;
+  recordCreation(todoID: string, fingerprint: string): Promise<void>;
+  recordWrite(todoID: string, fingerprint: string): Promise<void>;
+  settleWrite(todoID: string, fingerprint: string): Promise<void>;
+  adoptTodos(fingerprints: Record<string, string>): Promise<void>;
+  forgetTodo(todoID: string): Promise<void>;
   createdByClaude(todoIDs: string[]): Promise<string[]>;
+  writtenByClaude(todoIDs: string[]): Promise<Record<string, string[]>>;
   /** Download an asset's contents, for a long text field the mirror moved out of the record. */
   fetchAsset(downloadURL: string): Promise<string | undefined>;
 }
@@ -485,8 +553,28 @@ export function cloudKitBackend(env: Env): TodoStoreBackend {
       return saved;
     },
 
-    recordCreation: (todoID) => stub.recordCreation(todoID),
+    async deleteRecord(recordName, recordChangeTag) {
+      // "delete", not "forceDelete": the change tag makes CloudKit refuse it
+      // if a device has changed the to-do since it was read.
+      const body = await call({
+        method: "POST",
+        path: "records/modify",
+        body: { zoneID, atomic: true, operations: [{ operationType: "delete", record: { recordName, recordChangeTag } }] },
+      });
+      const deleted = body?.records?.[0] as CKRecord | undefined;
+      if (deleted?.serverErrorCode === "CONFLICT") throw new CloudKitConflictError("The to-do changed in iCloud while it was being deleted.");
+      if (!deleted || deleted.serverErrorCode) {
+        throw new CloudKitError(`iCloud did not delete the to-do: ${deleted?.reason ?? deleted?.serverErrorCode ?? "no record returned"}`);
+      }
+    },
+
+    recordCreation: (todoID, fingerprint) => stub.recordCreation(todoID, fingerprint),
+    recordWrite: (todoID, fingerprint) => stub.recordWrite(todoID, fingerprint),
+    settleWrite: (todoID, fingerprint) => stub.settleWrite(todoID, fingerprint),
+    adoptTodos: (fingerprints) => stub.adoptTodos(fingerprints),
+    forgetTodo: (todoID) => stub.forgetTodo(todoID),
     createdByClaude: (todoIDs) => stub.createdByClaude(todoIDs),
+    writtenByClaude: (todoIDs) => stub.writtenByClaude(todoIDs),
 
     async fetchAsset(downloadURL) {
       // The URL comes out of a record, so it is data: fetched only from

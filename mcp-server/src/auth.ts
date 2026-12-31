@@ -77,7 +77,8 @@ function consentPage(details: ConsentDescription, handle: string): string {
 <ul>
   <li>read every to-do, with its notes, dates, project, and reminders</li>
   <li>add to-dos, one at a time</li>
-  <li>mark as cancelled only the to-dos it added (nothing can be deleted)</li>
+  <li>edit, complete, or delete only the to-dos it added, and only until you edit them in the app</li>
+  <li>mark as cancelled any to-do it added</li>
 </ul>
 <p>Next you’ll sign in to iCloud with Apple. Only the account this server belongs to is accepted. Tick <strong>Keep me signed in</strong> so the connection lasts two weeks instead of thirty minutes.</p>
 <p>Connecting disconnects any earlier connection.</p>

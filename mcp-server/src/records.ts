@@ -43,6 +43,8 @@ export interface Todo {
   id: string;
   title: string;
   notes: string;
+  /** The mirror moved the notes out of the record, into `CD_notes_ckAsset`. */
+  notesInAsset: boolean;
   notesSummary: string;
   state: string;
   bucket: string;
@@ -155,6 +157,7 @@ export function decodeTodo(record: CKRecord): Todo | undefined {
     id: id.toUpperCase(),
     title: str(record, "title") ?? "",
     notes: str(record, "notes") ?? "",
+    notesInAsset: Boolean(raw(record, "notes_ckAsset")),
     notesSummary: str(record, "notesSummary") ?? "",
     state: str(record, "stateRaw") ?? "open",
     bucket: str(record, "bucketRaw") ?? "inbox",
@@ -302,20 +305,91 @@ export function encodeNewTodo(todo: NewTodo, types: FieldTypes): Record<string, 
   return fields;
 }
 
+/** How each field a write can change is stored: its attribute, its usual type, and its value there. */
+const updatable: [keyof Todo, string, string, (value: any) => unknown][] = (() => {
+  const same = (value: unknown) => value;
+  const flag = (value: unknown) => (value ? 1 : 0);
+  return [
+    ["title", "title", "STRING", same],
+    ["notes", "notes", "STRING", same],
+    ["notesSummary", "notesSummary", "STRING", same],
+    ["state", "stateRaw", "STRING", same],
+    ["bucket", "bucketRaw", "STRING", same],
+    ["scheduled", "assignedDate", "TIMESTAMP", same],
+    ["scheduledHasTime", "assignedHasTime", "INT64", flag],
+    ["duration", "duration", "DOUBLE", same],
+    ["due", "dueDate", "TIMESTAMP", same],
+    ["dueHasTime", "dueHasTime", "INT64", flag],
+    ["weekAnchor", "weekAnchor", "TIMESTAMP", same],
+    ["isProject", "isProject", "INT64", flag],
+    ["sortIndex", "sortIndex", "INT64", same],
+    ["isNew", "isNew", "INT64", flag],
+    ["resolvedAt", "resolvedAt", "TIMESTAMP", same],
+    ["spaceRef", "space", "STRING", same],
+    ["parentRef", "parent", "STRING", same],
+  ];
+})();
+
 /**
- * The fields that cancel a to-do, as the app's `Todo.setState(.cancelled)`
- * writes them: the state, when it was resolved, and the modification time.
- * Sent as an update, so every other field is left as it is.
+ * The fields that turn `before` into `after`: only what differs, plus the
+ * modification time. Sent as an update, so every other field is left as it is.
+ *
+ * A value that is gone is sent as null, which clears the field — how the
+ * mirror spells nil.
  */
-export function encodeCancellation(now: number, types: FieldTypes): Record<string, CKField> {
+export function encodeUpdate(before: Todo, after: Todo, types: FieldTypes): Record<string, CKField> {
   const known = types[RecordType.todo] ?? {};
-  const field = (name: string, value: unknown, defaultType: string): [string, CKField] =>
-    [`CD_${name}`, { value, type: known[`CD_${name}`] ?? defaultType }];
-  return Object.fromEntries([
-    field("stateRaw", "cancelled", "STRING"),
-    field("resolvedAt", now, "TIMESTAMP"),
-    field("modifiedAt", now, "TIMESTAMP"),
-  ]);
+  const fields: Record<string, CKField> = {};
+  for (const [property, name, defaultType, encode] of updatable) {
+    if (before[property] === after[property]) continue;
+    const key = `CD_${name}`;
+    const type = known[key] ?? defaultType;
+    const value = after[property] === undefined ? null : encode(after[property]);
+    fields[key] = { value: type === "REFERENCE" && value !== null ? { recordName: value, action: "NONE" } : value, type };
+  }
+  // Notes the mirror had moved into an asset now live in the record again;
+  // left behind, the asset would still hold the old text.
+  if (fields.CD_notes && before.notesInAsset) {
+    fields.CD_notes_ckAsset = { value: null, type: known.CD_notes_ckAsset ?? "ASSETID" };
+  }
+  fields.CD_modifiedAt = { value: after.modifiedAt, type: known.CD_modifiedAt ?? "TIMESTAMP" };
+  return fields;
+}
+
+// MARK: - Telling the server's writes from the app's
+
+/**
+ * A digest of everything about a to-do that a person can change.
+ *
+ * The server keeps the digest of what it last wrote. A to-do with any other
+ * digest has been changed by something else — the app.
+ *
+ * It covers what the to-do says, not that it was written to. A change the
+ * person has undone is no change, so the modification time, which the app's
+ * undo moves, is left out. So is what the app writes without the person
+ * changing the to-do: `isNew`, `notesSummary`, and `sortIndex`, which is
+ * renumbered on every row when any row in the list is dragged.
+ *
+ * `spaceID` and `parentID` are the app's ids for them, not record names:
+ * undoing a delete brings a to-do back as a new record, and its subtasks then
+ * point at a new name for the same parent.
+ *
+ * A property added to the app's `Todo` that a person can edit belongs here.
+ */
+export async function fingerprint(todo: Todo, spaceID: string | undefined, parentID: string | undefined): Promise<string> {
+  // To the second, so a date that comes back from a device a rounding error
+  // away still matches. The server writes whole seconds only.
+  const seconds = (ms: number | undefined) => (ms === undefined ? null : Math.round(ms / 1000));
+  const content = [
+    todo.title, todo.notes, todo.state, todo.bucket,
+    seconds(todo.scheduled), todo.scheduledHasTime, todo.duration ?? null,
+    seconds(todo.due), todo.dueHasTime, seconds(todo.weekAnchor),
+    todo.isProject, todo.colorHex ?? null, spaceID ?? null, parentID ?? null,
+    todo.recurrence !== undefined, todo.recurrenceTemplateRef !== undefined,
+    seconds(todo.resolvedAt),
+  ];
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(content)));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 /** Record every field's type, by record type, from records the mirror wrote. */

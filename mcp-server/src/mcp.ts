@@ -11,9 +11,10 @@ export const supportedProtocolVersions = ["2025-11-25", "2025-06-18", "2025-03-2
 
 export const instructions =
   "This server is the user's to-do app, read and written through their iCloud. You can read every to-do " +
-  "with all of its metadata, create to-dos one at a time, and mark as cancelled only to-dos you created " +
-  "through this server (created_by_claude is true). Nothing can be deleted. You cannot edit, complete, or " +
-  "move to-dos, and you cannot cancel the user's own. Use list_spaces to find where to file a new to-do. " +
+  "with all of its metadata and create to-dos one at a time. A to-do you created stays yours to edit, " +
+  "complete, move, or delete until the user edits it in the app (editable_by_claude is true). After that it " +
+  "is theirs, and you can only mark it as cancelled (created_by_claude is true). You cannot change the " +
+  "user's own to-dos. Use list_spaces to find where to file a new to-do. " +
   "Dates are in the user's time zone; list_todos reports the current time as as_of. A change reaches the " +
   "user's devices when they next sync with iCloud.";
 

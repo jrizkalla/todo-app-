@@ -4,11 +4,14 @@
 // way Apple's documentation describes.
 //
 // Record updates are checked the way CloudKit checks them: an "update" must
-// carry the record's current change tag, and changes only the fields sent.
-// Any other operation, delete included, is refused with BAD_REQUEST, and every
-// operation type seen is logged at /__operations.
+// carry the record's current change tag, and changes only the fields sent, a
+// null clearing one. A "delete" must carry the tag too. Any other operation,
+// the forced ones included, is refused with BAD_REQUEST, and every operation
+// type seen is logged at /__operations.
 //
-// Control endpoints (for the driver): POST /__expire ends the session.
+// Control endpoints (for the driver): POST /__expire ends the session, and
+// POST /__edit?record=<name> merges the fields in its body into a record, the
+// way a device would.
 
 import http from "node:http";
 
@@ -57,6 +60,11 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === "/__expire") { live.clear(); return send(res, 200, {}); }
   if (url.pathname === "/__issue") return send(res, 200, { token: issue(url.searchParams.get("user")) });
   if (url.pathname === "/__records") return send(res, 200, [...records.values()]);
+  if (url.pathname === "/__edit") {
+    const record = records.get(url.searchParams.get("record"));
+    put({ ...record, fields: { ...record.fields, ...JSON.parse(body) }, recordChangeTag: `t${++tag}` });
+    return send(res, 200, {});
+  }
   if (url.pathname === "/__operations") return send(res, 200, operations);
 
   const match = /^\/database\/1\/([^/]+)\/(development|production)\/private\/(.+)$/.exec(url.pathname);
@@ -102,9 +110,16 @@ const server = http.createServer(async (req, res) => {
         const existing = records.get(name);
         if (!existing) { out.push({ recordName: name, serverErrorCode: "NOT_FOUND" }); continue; }
         if (op.record.recordChangeTag !== existing.recordChangeTag) { out.push({ recordName: name, serverErrorCode: "CONFLICT" }); continue; }
-        const saved = { ...existing, fields: { ...existing.fields, ...op.record.fields }, recordChangeTag: `t${++tag}` };
+        const fields = Object.fromEntries(Object.entries({ ...existing.fields, ...op.record.fields }).filter(([, field]) => field.value !== null));
+        const saved = { ...existing, fields, recordChangeTag: `t${++tag}` };
         put(saved);
         out.push(saved);
+      } else if (op.operationType === "delete") {
+        const existing = records.get(name);
+        if (!existing) { out.push({ recordName: name, serverErrorCode: "NOT_FOUND" }); continue; }
+        if (op.record.recordChangeTag !== existing.recordChangeTag) { out.push({ recordName: name, serverErrorCode: "CONFLICT" }); continue; }
+        records.delete(name);
+        out.push({ recordName: name, deleted: true });
       } else {
         out.push({ recordName: name, serverErrorCode: "BAD_REQUEST", reason: `the mock does not allow ${op.operationType}` });
       }
